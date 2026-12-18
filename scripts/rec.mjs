@@ -137,9 +137,10 @@ async function connectOrLaunch() {
   return { obs, launchedProfile: before };
 }
 
-// Start OBS through the WMI process service so it is nobody's child: an OBS
-// launched as a descendant of a hook process was terminated about 48 s later
-// (no crash report, log cut off mid-recording; seen 2026-12-18 on CC 2.1.348).
+// Start OBS through the WMI process service so it is nobody's child and nothing
+// that cleans up a hook's process tree can reach it. Detached children of hooks
+// survived Claude exiting in tests on CC 2.1.348; this is a safeguard, not a fix
+// for an observed kill.
 function launchObs() {
   if (process.platform !== 'win32') {
     spawn(CFG.obs_path, ['--minimize-to-tray', '--disable-shutdown-check'], {
