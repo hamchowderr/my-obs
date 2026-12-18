@@ -6,6 +6,8 @@
 //   node rec.mjs off | on                pause auto-recording (sensitive work) / resume it
 //   node rec.mjs reconcile [--grace N]   start/stop OBS to match active sessions
 //   node rec.mjs upload                  run the upload command on finished recordings
+//   node rec.mjs presence-install        Windows: watch for Claude Desktop / claude.ai in the foreground
+//   node rec.mjs presence-uninstall      remove that watcher
 //
 // Hooks (hook.mjs) only edit the session list and spawn `reconcile` detached,
 // because SessionEnd hooks get a 1.5 s budget.
@@ -16,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from './obs-client.mjs';
-import { emptyState, decide, pruneIdle, finishedFiles, objectKey } from './lib.mjs';
+import { emptyState, decide, pruneIdle, finishedFiles, objectKey, touchSession } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -282,6 +284,51 @@ async function watch() {
   } finally { fs.rmSync(WATCH_PID, { force: true }); }
 }
 
+// ---- presence watcher (Windows) ----------------------------------------------------------------
+
+// Claude Desktop chat, Projects threads and claude.ai run no local hooks, so
+// presence.ps1 watches the foreground window and calls `rec.mjs presence`.
+const STARTUP_LNK = path.join(process.env.APPDATA || '', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'my-obs presence.lnk');
+
+function runPs(script) {
+  return spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true, encoding: 'utf8' });
+}
+
+function presenceCommand() {
+  return { exe: 'C:\\Windows\\System32\\conhost.exe', args: `--headless pwsh.exe -NoProfile -ExecutionPolicy Bypass -File "${path.join(HERE, 'presence.ps1')}"` };
+}
+
+function presenceRunning() {
+  const r = runPs("@(Get-CimInstance Win32_Process -Filter \"Name='pwsh.exe'\" | Where-Object CommandLine -match 'presence\\.ps1').Count");
+  return Number((r.stdout || '0').trim()) > 0;
+}
+
+function presenceInstall() {
+  const { exe, args } = presenceCommand();
+  const q = (s) => s.replace(/'/g, "''");
+  // Startup-folder shortcut (no admin needed), then start it now through WMI.
+  const r = runPs(`$s = (New-Object -ComObject WScript.Shell).CreateShortcut('${q(STARTUP_LNK)}'); $s.TargetPath = '${q(exe)}'; $s.Arguments = '${q(args)}'; $s.WindowStyle = 7; $s.Save()
+if (-not @(Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" | Where-Object CommandLine -match 'presence\\.ps1').Count) {
+  $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '"${q(exe)}" ${q(args)}' }; exit $r.ReturnValue }`);
+  if (r.status !== 0) throw new Error(`presence install failed: ${(r.stderr || '').trim().slice(0, 300)}`);
+  log('presence watcher installed and started');
+}
+
+function presenceUninstall() {
+  runPs(`Remove-Item -LiteralPath '${STARTUP_LNK.replace(/'/g, "''")}' -ErrorAction SilentlyContinue
+Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" | Where-Object CommandLine -match 'presence\\.ps1' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`);
+  const s = readState(); delete s.sessions.presence; writeState(s);
+  log('presence watcher removed');
+}
+
+async function presence() {
+  const s = readState();
+  const known = Boolean(s.sessions.presence);
+  touchSession(s, 'presence', null, Date.now());
+  writeState(s);
+  if (!known || !s.owned) await reconcile();
+}
+
 // ---- CLI ------------------------------------------------------------------------------------
 
 async function status() {
@@ -297,6 +344,7 @@ async function status() {
     obs: obs ? 'running' : 'not running or websocket off', recording, profile,
     autoRecording: s.disabled ? 'off' : 'on', startedByMyObs: s.owned,
     activeSessions: Object.keys(s.sessions).length,
+    presenceWatcher: process.platform === 'win32' ? (presenceRunning() ? 'running' : 'off') : 'n/a',
     recordingFolder: CFG.recording_folder, upload: CFG.upload_command ? 'on' : 'off', log: LOG_FILE,
   }, null, 2));
 }
@@ -310,6 +358,9 @@ async function main() {
     case 'reconcile': return reconcile(grace);
     case 'upload': return upload();
     case 'watch': return watch();
+    case 'presence': return presence();
+    case 'presence-install': presenceInstall(); return status();
+    case 'presence-uninstall': presenceUninstall(); return status();
     case 'start':
       s.sessions.manual = { transcript: null, lastSeen: Date.now() + 365 * 864e5 };
       s.disabled = false; writeState(s);
@@ -324,7 +375,7 @@ async function main() {
     }
     case 'off': s.disabled = true; delete s.sessions.manual; writeState(s); await reconcile(); return status();
     case 'on': s.disabled = false; writeState(s); await reconcile(); return status();
-    default: console.log('usage: rec.mjs status|start|stop|off|on|reconcile [--grace N]|upload');
+    default: console.log('usage: rec.mjs status|start|stop|off|on|upload|presence-install|presence-uninstall|reconcile [--grace N]');
   }
 }
 

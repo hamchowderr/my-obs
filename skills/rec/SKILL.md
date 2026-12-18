@@ -4,7 +4,7 @@ description: Check or control my-obs screen recording. Use when the user asks wh
 argument-hint: "[status | off | on | start | stop | upload]"
 ---
 
-my-obs records the screen with OBS while any Claude Code session is active. Hooks start it; it stops after the last session ends (plus a grace period) or after every session has been idle.
+my-obs records the screen with OBS while any Claude Code session is active, and (on Windows, with the presence watcher installed) while the Claude Desktop app or claude.ai is in use. Hooks start it for local Claude Code sessions; the watcher covers Desktop chat, Projects threads and claude.ai, which run no local hooks. It stops after the last session ends (plus a grace period) or after everything has been idle.
 
 Run the command with Bash, then report the result in one or two plain sentences:
 
@@ -20,6 +20,8 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/rec.mjs" <command>
 | Record work outside Claude Code | `start` | Starts now and keeps going until `stop` |
 | Stop that manual recording now | `stop` | Stops and saves; auto-recording restarts on the next prompt unless `off` was used |
 | Push finished files now | `upload` | Runs the configured upload command on finished recordings |
+| Also record Claude Desktop / Projects / claude.ai work | `presence-install` | Windows: adds a hidden startup watcher and starts it |
+| Stop watching the Desktop app | `presence-uninstall` | Removes the watcher |
 
 If `$ARGUMENTS` names one of these commands, run it directly.
 

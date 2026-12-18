@@ -5,6 +5,7 @@ A Claude Code plugin that makes OBS record your screen while you work in Claude 
 - Recording starts when a Claude Code session starts, and on your next prompt after an idle break.
 - It stops after the last session ends, after a grace period (10 minutes by default), or when every session has been idle for 30 minutes. A session whose window was closed or crashed is dropped as well.
 - Headless `claude -p` and SDK runs never start a recording.
+- On Windows, an optional presence watcher (`node scripts/rec.mjs presence-install`) also records Claude work that runs no local hooks: the Claude Desktop app's chat, Code tab and Projects threads, and claude.ai in a browser. It counts you as working when a Claude window is in front and you have used the keyboard or mouse in the last 2 minutes. It runs hidden from a Startup-folder shortcut and records nothing until then.
 - A recording you start yourself in OBS is never stopped by my-obs.
 - While recording, OBS switches to a profile and scene you choose. Your previous profile and scene come back afterwards.
 - Finished files can be passed to an upload command, for example rclone to an S3 or R2 bucket.

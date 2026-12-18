@@ -1,7 +1,7 @@
 {
   "name": "my-obs",
   "description": "OBS records your screen while you work in Claude Code: starts when a session starts, stops after the last session ends or goes idle, and can hand finished files to an upload command.",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "author": {
     "name": "Otaku Solutions",
     "url": "https://otakusolutions.io"
