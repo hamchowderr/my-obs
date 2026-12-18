@@ -53,7 +53,7 @@ export function inCall(state, now, ttl = CALL_TTL_MS) {
 
 // recording/paused: OBS's record state now. Returns 'start' | 'stop' | 'pause' | 'resume' | 'none'.
 // Only a recording this tool started is ever stopped or paused; a recording
-// Chowderr started by hand is left alone. Nothing starts during a call, and a
+// the user started by hand is left alone. Nothing starts during a call, and a
 // my-obs recording pauses for the call and resumes after it.
 export function decide(state, recording, paused = false, now = Date.now()) {
   const active = Object.keys(state.sessions).length > 0;
