@@ -171,3 +171,13 @@ export function parsePs(commOut, argsOut) {
   }
   return procs;
 }
+
+// ---- chapters ----
+const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI', grok: 'Grok Build' };
+// Chapter title for a hook event: project folder, event, tool. Never the prompt text,
+// which can hold anything the user typed.
+export function chapterName(tool, mode, cwd) {
+  const project = cwd ? String(cwd).replace(/[\\/]+$/, '').split(/[\\/]/).pop() : '';
+  const event = mode === 'start' ? 'session start' : 'prompt';
+  return [project, event, TOOL_NAMES[tool] || tool].filter(Boolean).join(' · ');
+}

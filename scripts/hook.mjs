@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { readState, writeState, spawnDetached, log, rememberPluginRoot } from './rec.mjs';
-import { touchSession, removeSession, hookInput, findAncestor, TOOL_PROCESS, isHeadless, parsePs } from './lib.mjs';
+import { touchSession, removeSession, hookInput, findAncestor, TOOL_PROCESS, isHeadless, parsePs, chapterName } from './lib.mjs';
 
 const mode = process.argv[2];
 const ti = process.argv.indexOf('--tool');
@@ -71,6 +71,7 @@ try {
   writeState(s);
   // touch only needs OBS when this session had dropped out (idle) or nothing is recording
   if (mode !== 'touch' || !known || !s.owned) spawnDetached(['reconcile']);
+  if (mode !== 'end' && !s.disabled) spawnDetached(['chapter', chapterName(tool, mode, payload.cwd || process.cwd())]);
 } catch (e) {
   try { log(`hook ${tool} ${mode} error: ${e.message}`); } catch {}
 }

@@ -184,3 +184,12 @@ test('ps output becomes the process list findAncestor reads', () => {
   assert.deepEqual(procs[1], { ProcessId: 500, ParentProcessId: 1, Name: 'Some App', CommandLine: '/Applications/Some App.app/Contents/MacOS/Some App' });
   assert.deepEqual(procs[2], { ProcessId: 610, ParentProcessId: 500, Name: 'codex', CommandLine: 'codex exec "hi"' });
 });
+
+import { chapterName } from './lib.mjs';
+
+test('chapter names: project, event and tool, never the prompt', () => {
+  assert.equal(chapterName('claude', 'start', 'C:\\Users\\x\\code\\my-obs'), 'my-obs · session start · Claude Code');
+  assert.equal(chapterName('codex', 'touch', '/home/x/code/api/'), 'api · prompt · Codex');
+  assert.equal(chapterName('grok', 'touch', null), 'prompt · Grok Build');
+  assert.equal(chapterName('newtool', 'start', '/x'), 'x · session start · newtool');
+});

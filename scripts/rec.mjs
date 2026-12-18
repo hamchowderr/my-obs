@@ -489,6 +489,38 @@ async function callSignal(names) {
   if (Boolean(app) !== was) { log(app ? `call detected (${app})` : 'call ended'); await reconcile(); }
 }
 
+// ---- chapters ---------------------------------------------------------------------------------
+
+// A chapter marker in the recording at each session start and prompt, so moments are
+// easy to find when clipping. Only Hybrid MP4 (OBS 30.2+) stores chapters. Waits up to
+// 20 s for a session start to begin the recording; marks only recordings my-obs owns.
+const NO_CHAPTERS = path.join(DATA, 'no-chapters');
+
+async function chapter(name) {
+  if (fs.existsSync(NO_CHAPTERS)) return;
+  for (let i = 0; i < 10; i++) {
+    const s = readState();
+    if (s.disabled || inCall(s, Date.now())) return;
+    if (s.owned) {
+      const obs = await tryConnect();
+      if (!obs) return;
+      try {
+        const rs = await obs.call('GetRecordStatus');
+        if (!rs.outputActive || rs.outputPaused) return;
+        await obs.call('CreateRecordChapter', { chapterName: name });
+        log(`chapter: ${name}`);
+      } catch (e) {
+        // OBS refused the request (older OBS, or a format without chapters):
+        // stop trying until the next setup. Connection errors just skip this marker.
+        if (/CreateRecordChapter failed/.test(e.message)) { fs.writeFileSync(NO_CHAPTERS, e.message); log(`chapters off: ${e.message}`); }
+        else log(`chapter skipped: ${e.message}`);
+      } finally { obs.disconnect(); }
+      return;
+    }
+    await sleep(2000);
+  }
+}
+
 // ---- setup ------------------------------------------------------------------------------------
 
 function obsProcessRunning() {
@@ -618,7 +650,8 @@ async function main() {
     case 'connect': return connectCli(rest[0]);
     case 'disconnect': return disconnectCli(rest[0]);
     case 'call': return callSignal(rest[0] === '--apps' ? String(rest[1] || '').split(',') : []);
-    case 'setup': return setup(rest);
+    case 'setup': fs.rmSync(NO_CHAPTERS, { force: true }); return setup(rest);
+    case 'chapter': return chapter(rest.join(' ') || 'marker');
     case 'presence-install':
     case 'presence-uninstall':
       if (!WIN) { console.log('The presence watcher and call pausing are Windows-only. Recording through Claude Code and the other CLIs works here.'); return; }

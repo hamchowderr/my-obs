@@ -6,6 +6,7 @@ A Claude Code plugin that makes OBS record your screen while you work with an AI
 - It stops after the last session ends and a grace period passes (10 minutes by default), or once every session has been idle for 30 minutes. A session whose window was closed or crashed is dropped too.
 - Codex CLI, Gemini CLI and Grok Build CLI sessions count the same way once you connect them (see [Other AI CLIs](#other-ai-clis)).
 - Scripted runs are not recorded: `claude -p`, the Agent SDK, `codex exec`, `gemini -p` and `grok -p`.
+- Each session start and prompt adds a chapter marker to the recording, named after the project folder, the event and the tool (for example `my-obs · prompt · Claude Code`), so moments are easy to find when clipping. Chapters need Hybrid MP4 (OBS 30.2 or newer, which setup picks). The prompt text is never used.
 - A recording you start yourself in OBS is never stopped or paused by my-obs.
 - While recording, OBS switches to a profile and scene you choose. Your previous profile and scene come back afterwards.
 - Finished files can go to an upload command, for example rclone to an S3 or R2 bucket.
