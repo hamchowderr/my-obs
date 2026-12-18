@@ -57,7 +57,7 @@ try {
   const s = readState();
   const known = Boolean(id && s.sessions[id]);
   const own = mode === 'end' || known ? { pid: null, headless: false } : owner();
-  if (own.headless) { log(`hook  : scripted run, not recorded`); done(); }
+  if (own.headless) { log(`hook ${tool} ${mode}: scripted run, not recorded`); done(); }
   if (mode === 'end') removeSession(s, id);
   else touchSession(s, id, transcript, Date.now(), own.pid);
   writeState(s);
