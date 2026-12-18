@@ -72,6 +72,7 @@
 # - github.token    → use GITHUB_TOKEN env var instead
 
 sync:
+    remote: chowderr/my-obs
 validation:
     on-create: error
 export:
