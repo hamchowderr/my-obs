@@ -118,6 +118,6 @@ export const TOOL_PROCESS = {
 export function isHeadless(tool, commandLine) {
   if (tool === 'codex') return /(^|\s)(exec|e)(\s|$)/.test(commandLine);
   if (tool === 'gemini') return /(^|\s)(-p|--prompt)(\s|=|$)/.test(commandLine);
-  if (tool === 'grok') return /(^|\s)(-p|--print|--prompt)(\s|=|$)/.test(commandLine);
+  if (tool === 'grok') return /(^|\s)(-p|--single)(\s|=|$)/.test(commandLine);
   return false;
 }
