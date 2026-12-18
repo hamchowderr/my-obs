@@ -7,3 +7,5 @@ node_modules/
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+.beads/issues.jsonl
+.beads/export-state.json
