@@ -150,3 +150,37 @@ test('Grok Build: owning process and scripted runs', () => {
   assert.equal(isHeadless('grok', 'C:\\Users\\x\\.grok\\bin\\grok.exe'), false);
   assert.deepEqual(hookInput('grok', { sessionId: 'g1', hookEventName: 'SessionStart' }), { id: 'grok:g1', transcript: null });
 });
+
+import { obsConfigDirs, defaultObsPath, pickCaptureKind, recFormat, parsePs } from './lib.mjs';
+
+test('OBS config folder per platform', () => {
+  assert.deepEqual(obsConfigDirs('win32', { APPDATA: 'C:\\Users\\x\\AppData\\Roaming' }, 'C:\\Users\\x'), ['C:\\Users\\x\\AppData\\Roaming\\obs-studio']);
+  assert.deepEqual(obsConfigDirs('darwin', {}, '/Users/x'), ['/Users/x/Library/Application Support/obs-studio']);
+  assert.deepEqual(obsConfigDirs('linux', {}, '/home/x'), ['/home/x/.config/obs-studio', '/home/x/.var/app/com.obsproject.Studio/config/obs-studio']);
+  assert.equal(obsConfigDirs('linux', { XDG_CONFIG_HOME: '/cfg' }, '/home/x')[0], '/cfg/obs-studio');
+  assert.equal(defaultObsPath('darwin'), '/Applications/OBS.app');
+  assert.equal(defaultObsPath('linux'), 'obs');
+});
+
+test('screen capture kind: best available for the platform', () => {
+  assert.equal(pickCaptureKind(['image_source', 'monitor_capture', 'window_capture']), 'monitor_capture');
+  assert.equal(pickCaptureKind(['screen_capture', 'display_capture']), 'screen_capture');
+  assert.equal(pickCaptureKind(['xshm_input', 'pipewire-screen-capture-source']), 'pipewire-screen-capture-source');
+  assert.equal(pickCaptureKind(['image_source']), null);
+});
+
+test('recording format by OBS version', () => {
+  assert.equal(recFormat('33.0.3'), 'hybrid_mp4');
+  assert.equal(recFormat('30.2.0'), 'hybrid_mp4');
+  assert.equal(recFormat('30.1.2'), 'fragmented_mp4');
+  assert.equal(recFormat('29.1.3'), 'mkv');
+});
+
+test('ps output becomes the process list findAncestor reads', () => {
+  const comm = '    1     0 /sbin/launchd\n  500     1 /Applications/Some App.app/Contents/MacOS/Some App\n  610   500 codex\n  611   610 node\n';
+  const args = '    1 /sbin/launchd\n  500 /Applications/Some App.app/Contents/MacOS/Some App\n  610 codex exec "hi"\n  611 node /x/hook-launcher.mjs start --tool codex\n';
+  const procs = parsePs(comm, args);
+  assert.equal(procs.length, 4);
+  assert.deepEqual(procs[1], { ProcessId: 500, ParentProcessId: 1, Name: 'Some App', CommandLine: '/Applications/Some App.app/Contents/MacOS/Some App' });
+  assert.deepEqual(procs[2], { ProcessId: 610, ParentProcessId: 500, Name: 'codex', CommandLine: 'codex exec "hi"' });
+});

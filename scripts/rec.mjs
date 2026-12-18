@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // my-obs: OBS records the screen while a Claude Code session is active.
 //
+//   node rec.mjs setup                   create the OBS profile and scene (run once)
 //   node rec.mjs status                  what OBS and the tracker think
 //   node rec.mjs start | stop            manual override (work outside Claude Code)
 //   node rec.mjs off | on                pause auto-recording (sensitive work) / resume it
@@ -19,7 +20,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from './obs-client.mjs';
-import { emptyState, decide, pruneIdle, finishedFiles, objectKey, touchSession, callApp, inCall } from './lib.mjs';
+import crypto from 'node:crypto';
+import { emptyState, decide, pruneIdle, finishedFiles, objectKey, touchSession, callApp, inCall,
+  obsConfigDirs, defaultObsPath, pickCaptureKind, recFormat } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -50,8 +53,9 @@ const DEFAULTS = {
   idle_minutes: 30,
   grace_minutes: 10,
   upload_command: '',
-  obs_path: 'C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe',
+  obs_path: defaultObsPath(process.platform),
 };
+const WIN = process.platform === 'win32';
 
 // Hooks get userConfig as CLAUDE_PLUGIN_OPTION_<KEY>; save it so the CLI and the
 // detached workers (which may run without those vars) see the same values.
@@ -75,7 +79,8 @@ function loadConfig() {
 }
 
 export const CFG = loadConfig();
-const OBS_CFG = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'obs-studio');
+const OBS_DIRS = obsConfigDirs(process.platform, process.env, os.homedir());
+const OBS_CFG = OBS_DIRS.find((d) => fs.existsSync(d)) || OBS_DIRS[0];
 const WS_CONFIG = path.join(OBS_CFG, 'plugin_config', 'obs-websocket', 'config.json');
 
 export function log(msg) {
@@ -261,10 +266,14 @@ async function connectOrLaunch() {
 // survived Claude exiting in tests on CC 2.1.348; this is a safeguard, not a fix
 // for an observed kill.
 function launchObs() {
-  if (process.platform !== 'win32') {
-    spawn(CFG.obs_path, ['--minimize-to-tray', '--disable-shutdown-check'], {
-      cwd: path.dirname(CFG.obs_path), detached: true, stdio: 'ignore',
-    }).unref();
+  const flags = ['--minimize-to-tray', '--disable-shutdown-check'];
+  if (process.platform === 'darwin') {
+    // macOS apps start through `open`; -g keeps OBS in the background.
+    spawn('open', ['-g', '-a', CFG.obs_path, '--args', ...flags], { detached: true, stdio: 'ignore' }).unref();
+    return;
+  }
+  if (!WIN) {
+    spawn(CFG.obs_path, flags, { detached: true, stdio: 'ignore' }).unref();
     return;
   }
   const q = (s) => s.replace(/'/g, "''");
@@ -480,6 +489,99 @@ async function callSignal(names) {
   if (Boolean(app) !== was) { log(app ? `call detected (${app})` : 'call ended'); await reconcile(); }
 }
 
+// ---- setup ------------------------------------------------------------------------------------
+
+function obsProcessRunning() {
+  if (WIN) {
+    const r = spawnSync('tasklist', ['/FI', 'IMAGENAME eq obs64.exe', '/NH'], { windowsHide: true, encoding: 'utf8' });
+    return /obs64\.exe/i.test(r.stdout || '');
+  }
+  return spawnSync('pgrep', ['-ix', 'obs'], { encoding: 'utf8' }).status === 0;
+}
+
+// Turn on obs-websocket with a random password. OBS rewrites this file when it
+// exits, so it is only edited while OBS is closed. The password stays in the file.
+function enableWebsocket() {
+  let ws = {};
+  try { ws = JSON.parse(fs.readFileSync(WS_CONFIG, 'utf8')); } catch {}
+  if (ws.server_enabled) return false;
+  if (obsProcessRunning()) {
+    throw new Error('obs-websocket is off. In OBS, open Tools > WebSocket Server Settings and tick "Enable WebSocket server", or quit OBS and run setup again.');
+  }
+  ws = {
+    ...ws, first_load: false, server_enabled: true, server_port: ws.server_port || 4455, auth_required: true,
+    server_password: ws.server_password || crypto.randomBytes(12).toString('base64url'), alerts_enabled: Boolean(ws.alerts_enabled),
+  };
+  fs.mkdirSync(path.dirname(WS_CONFIG), { recursive: true });
+  fs.writeFileSync(WS_CONFIG, JSON.stringify(ws, null, 2));
+  return true;
+}
+
+// Create or update the OBS profile and scene my-obs records with. Safe to run again.
+// --profile, --scene and --folder override the plugin options for this run only.
+async function setup(args) {
+  const opt = (name, fallback) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : fallback; };
+  const profile = opt('profile', CFG.obs_profile);
+  const scene = opt('scene', CFG.obs_scene);
+  const folder = path.resolve(opt('folder', CFG.recording_folder));
+  const say = (m) => { console.log(m); log(`setup: ${m}`); };
+
+  if (enableWebsocket()) say(`Turned on obs-websocket (${WS_CONFIG}). Its password stays in that file.`);
+  const { obs } = await connectOrLaunch();
+  try {
+    if (await isRecording(obs)) throw new Error('OBS is recording. Stop the recording and run setup again.');
+    const { obsVersion } = await obs.call('GetVersion');
+    const { profiles, currentProfileName } = await obs.call('GetProfileList');
+    if (!profiles.includes(profile)) {
+      await obs.call('CreateProfile', { profileName: profile }); // also switches to it
+      say(`Created OBS profile "${profile}".`);
+    } else if (currentProfileName !== profile) {
+      await obs.call('SetCurrentProfile', { profileName: profile });
+    }
+    await sleep(1500); // a profile switch reloads the outputs
+
+    fs.mkdirSync(folder, { recursive: true });
+    const format = recFormat(obsVersion);
+    const params = [
+      ['Output', 'Mode', 'Advanced'],
+      ['AdvOut', 'RecType', 'Standard'],
+      ['AdvOut', 'RecFilePath', WIN ? fwd(folder) : folder],
+      ['AdvOut', 'RecFormat2', format],
+      ['AdvOut', 'RecSplitFile', 'true'],
+      ['AdvOut', 'RecSplitFileType', 'Time'],
+      ['AdvOut', 'RecSplitFileTime', '60'],
+    ];
+    for (const [parameterCategory, parameterName, parameterValue] of params) {
+      await obs.call('SetProfileParameter', { parameterCategory, parameterName, parameterValue });
+    }
+    say(`Profile "${profile}": records ${format} files into ${folder}, starting a new file every 60 minutes.`);
+
+    if (scene) {
+      const { scenes } = await obs.call('GetSceneList');
+      if (scenes.some((s) => s.sceneName === scene)) {
+        say(`Scene "${scene}" already exists; left as it is.`);
+      } else {
+        await obs.call('CreateScene', { sceneName: scene });
+        const { inputKinds } = await obs.call('GetInputKindList', { unversioned: true });
+        const kind = pickCaptureKind(inputKinds);
+        if (!kind) {
+          say(`Created scene "${scene}". OBS offers no screen capture source here: add one to the scene yourself.`);
+        } else {
+          const inputName = `${scene} capture`;
+          const { inputs } = await obs.call('GetInputList');
+          if (inputs.some((i) => i.inputName === inputName)) await obs.call('CreateSceneItem', { sceneName: scene, sourceName: inputName });
+          else await obs.call('CreateInput', { sceneName: scene, inputName, inputKind: kind, sceneItemEnabled: true });
+          say(`Created scene "${scene}" with a screen capture (${kind}).`);
+        }
+      }
+    }
+    if (currentProfileName !== profile) await obs.call('SetCurrentProfile', { profileName: currentProfileName });
+  } finally { obs.disconnect(); }
+  say('Microphone and desktop audio come from OBS Settings > Audio and are recorded in every scene.');
+  say('For lighter recording, pick a hardware encoder (NVENC, Quick Sync, AMF or Apple VT) in OBS Settings > Output > Recording.');
+  if (process.platform === 'darwin') say('macOS asks for Screen Recording permission for OBS the first time it records: allow it in System Settings > Privacy & Security.');
+}
+
 // ---- CLI ------------------------------------------------------------------------------------
 
 async function status() {
@@ -516,8 +618,12 @@ async function main() {
     case 'connect': return connectCli(rest[0]);
     case 'disconnect': return disconnectCli(rest[0]);
     case 'call': return callSignal(rest[0] === '--apps' ? String(rest[1] || '').split(',') : []);
-    case 'presence-install': presenceInstall(); return status();
-    case 'presence-uninstall': presenceUninstall(); return status();
+    case 'setup': return setup(rest);
+    case 'presence-install':
+    case 'presence-uninstall':
+      if (!WIN) { console.log('The presence watcher and call pausing are Windows-only. Recording through Claude Code and the other CLIs works here.'); return; }
+      if (cmd === 'presence-install') presenceInstall(); else presenceUninstall();
+      return status();
     case 'start':
       s.sessions.manual = { transcript: null, lastSeen: Date.now() + 365 * 864e5 };
       s.disabled = false; writeState(s);
@@ -532,7 +638,7 @@ async function main() {
     }
     case 'off': s.disabled = true; delete s.sessions.manual; writeState(s); await reconcile(); return status();
     case 'on': s.disabled = false; writeState(s); await reconcile(); return status();
-    default: console.log('usage: rec.mjs status|start|stop|off|on|upload|connect <codex|gemini|grok>|disconnect <codex|gemini|grok>|presence-install|presence-uninstall|reconcile [--grace N]');
+    default: console.log('usage: rec.mjs setup [--profile P --scene S --folder F]|status|start|stop|off|on|upload|connect <codex|gemini|grok>|disconnect <codex|gemini|grok>|presence-install|presence-uninstall|reconcile [--grace N]');
   }
 }
 

@@ -1,6 +1,8 @@
 // Pure state logic for dev recording. No OBS or filesystem side effects here,
 // so it can be unit-tested; rec.mjs wires it to OBS and disk.
 
+import path from 'node:path';
+
 export const IDLE_MS = 30 * 60 * 1000; // a session with no activity for this long stops counting
 export const GRACE_SEC = 10 * 60; // wait after the last session ends before stopping
 
@@ -106,7 +108,7 @@ export function findAncestor(procs, pid, test) {
   return null;
 }
 
-// The process that owns a session for each CLI (Windows process names).
+// The process that owns a session for each CLI (process names on Windows, macOS and Linux).
 export const TOOL_PROCESS = {
   codex: (p) => /^codex(\.exe)?$/i.test(p.Name),
   gemini: (p) => /^node(\.exe)?$/i.test(p.Name) && /gemini/i.test(p.CommandLine || ''),
@@ -120,4 +122,52 @@ export function isHeadless(tool, commandLine) {
   if (tool === 'gemini') return /(^|\s)(-p|--prompt)(\s|=|$)/.test(commandLine);
   if (tool === 'grok') return /(^|\s)(-p|--single)(\s|=|$)/.test(commandLine);
   return false;
+}
+
+// ---- platforms ----
+// OBS keeps its config here (first match wins; Flatpak OBS on Linux uses the second).
+export function obsConfigDirs(platform, env, home) {
+  const join = platform === 'win32' ? path.win32.join : path.posix.join;
+  if (platform === 'win32') return [join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'obs-studio')];
+  if (platform === 'darwin') return [join(home, 'Library', 'Application Support', 'obs-studio')];
+  return [join(env.XDG_CONFIG_HOME || join(home, '.config'), 'obs-studio'),
+    join(home, '.var', 'app', 'com.obsproject.Studio', 'config', 'obs-studio')];
+}
+
+export function defaultObsPath(platform) {
+  if (platform === 'win32') return 'C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe';
+  if (platform === 'darwin') return '/Applications/OBS.app';
+  return 'obs';
+}
+
+// Screen-capture source kinds by platform, best first.
+const CAPTURE_KINDS = ['monitor_capture', 'screen_capture', 'display_capture', 'pipewire-screen-capture-source', 'pipewire-desktop-capture-source', 'xshm_input'];
+export function pickCaptureKind(kinds) {
+  return CAPTURE_KINDS.find((k) => kinds.includes(k)) || null;
+}
+
+// Hybrid MP4 arrived in OBS 30.2, fragmented MP4 in 30.0. Older versions record MKV.
+export function recFormat(obsVersion) {
+  const [maj, min] = String(obsVersion).split('.').map(Number);
+  if (maj > 30 || (maj === 30 && min >= 2)) return 'hybrid_mp4';
+  if (maj === 30) return 'fragmented_mp4';
+  return 'mkv';
+}
+
+// `ps -A -o pid=,ppid=,comm=` and `ps -A -o pid=,args=` joined into the
+// { ProcessId, ParentProcessId, Name, CommandLine } shape findAncestor reads.
+export function parsePs(commOut, argsOut) {
+  const args = new Map();
+  for (const line of argsOut.split('\n')) {
+    const m = line.match(/^\s*(\d+)\s+(.*)$/);
+    if (m) args.set(Number(m[1]), m[2].trim());
+  }
+  const procs = [];
+  for (const line of commOut.split('\n')) {
+    const m = line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    procs.push({ ProcessId: pid, ParentProcessId: Number(m[2]), Name: m[3].trim().split('/').pop(), CommandLine: args.get(pid) || '' });
+  }
+  return procs;
 }
