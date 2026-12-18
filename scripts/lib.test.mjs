@@ -101,3 +101,39 @@ test('a recording started by hand is never paused; sessions ending during a call
   removeSession(s, 'a'); s.owned = true;
   assert.equal(decide(s, true, true, T + 1000), 'stop');
 });
+import { hookInput, findAncestor, TOOL_PROCESS } from './lib.mjs';
+
+test('hook input from each CLI maps to one session id and transcript', () => {
+  assert.deepEqual(hookInput('claude', { session_id: 'a', transcript_path: 't' }), { id: 'a', transcript: 't' });
+  assert.deepEqual(hookInput('codex', { session_id: 'a', transcript_path: 't' }), { id: 'codex:a', transcript: 't' });
+  assert.deepEqual(hookInput('cursor', { conversation_id: 'c' }), { id: 'cursor:c', transcript: null });
+  assert.deepEqual(hookInput('copilot', { sessionId: 's', transcriptPath: 'p' }), { id: 'copilot:s', transcript: 'p' });
+  assert.deepEqual(hookInput('gemini', {}), { id: null, transcript: null });
+});
+
+test('the owning CLI process is found by walking up from the hook', () => {
+  const procs = [
+    { ProcessId: 1, ParentProcessId: 0, Name: 'explorer.exe' },
+    { ProcessId: 2, ParentProcessId: 1, Name: 'WindowsTerminal.exe' },
+    { ProcessId: 3, ParentProcessId: 2, Name: 'node.exe', CommandLine: 'node C:/npm/node_modules/@google/gemini-cli/dist/index.js' },
+    { ProcessId: 4, ParentProcessId: 3, Name: 'cmd.exe' },
+    { ProcessId: 5, ParentProcessId: 4, Name: 'node.exe', CommandLine: 'node hook-launcher.mjs start --tool gemini' },
+    { ProcessId: 6, ParentProcessId: 2, Name: 'codex.exe' },
+    { ProcessId: 7, ParentProcessId: 6, Name: 'pwsh.exe' },
+    { ProcessId: 8, ParentProcessId: 7, Name: 'node.exe', CommandLine: 'node hook-launcher.mjs start --tool codex' },
+  ];
+  assert.equal(findAncestor(procs, 5, TOOL_PROCESS.gemini), 3);
+  assert.equal(findAncestor(procs, 8, TOOL_PROCESS.codex), 6);
+  assert.equal(findAncestor(procs, 8, TOOL_PROCESS.gemini), null);
+  assert.equal(findAncestor([{ ProcessId: 9, ParentProcessId: 9, Name: 'x' }], 9, () => false), null);
+});
+
+import { isHeadless } from './lib.mjs';
+
+test('scripted CLI runs are recognised as headless', () => {
+  assert.equal(isHeadless('codex', 'C:\\x\\codex.exe exec --skip-git-repo-check "hi"'), true);
+  assert.equal(isHeadless('codex', 'C:\\x\\codex.exe'), false);
+  assert.equal(isHeadless('codex', 'C:\\x\\codex.exe resume'), false);
+  assert.equal(isHeadless('gemini', 'node C:/npm/gemini-cli/dist/index.js -p "hi"'), true);
+  assert.equal(isHeadless('gemini', 'node C:/npm/gemini-cli/dist/index.js'), false);
+});

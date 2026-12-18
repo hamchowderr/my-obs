@@ -81,3 +81,40 @@ export function objectKey(name, mtime) {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())}/${name}`;
 }
+
+// ---- other AI CLIs ----
+// Each CLI sends its own hook payload. Returns { id, transcript } with the
+// session id prefixed by the tool, so sessions from different tools never clash.
+export function hookInput(tool, p = {}) {
+  const id = p.session_id || p.sessionId || p.conversation_id || p.conversationId || null;
+  const transcript = p.transcript_path || p.transcriptPath || null;
+  return { id: id && tool !== 'claude' ? `${tool}:${id}` : id, transcript };
+}
+
+// procs: [{ ProcessId, ParentProcessId, Name, CommandLine }]. Walks up from pid and
+// returns the first ancestor pid that test(proc) accepts, or null.
+export function findAncestor(procs, pid, test) {
+  const byId = new Map(procs.map((p) => [p.ProcessId, p]));
+  const seen = new Set();
+  let cur = byId.get(pid);
+  while (cur && !seen.has(cur.ProcessId)) {
+    seen.add(cur.ProcessId);
+    const parent = byId.get(cur.ParentProcessId);
+    if (parent && test(parent)) return parent.ProcessId;
+    cur = parent;
+  }
+  return null;
+}
+
+// The process that owns a session for each CLI (Windows process names).
+export const TOOL_PROCESS = {
+  codex: (p) => /^codex(\.exe)?$/i.test(p.Name),
+  gemini: (p) => /^node(\.exe)?$/i.test(p.Name) && /gemini/i.test(p.CommandLine || ''),
+};
+
+// Scripted runs are not someone working: `codex exec ...`, `gemini -p ...` / `--prompt`.
+export function isHeadless(tool, commandLine) {
+  if (tool === 'codex') return /(^|\s)(exec|e)(\s|$)/.test(commandLine);
+  if (tool === 'gemini') return /(^|\s)(-p|--prompt)(\s|=|$)/.test(commandLine);
+  return false;
+}

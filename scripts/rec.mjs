@@ -8,6 +8,7 @@
 //   node rec.mjs upload                  run the upload command on finished recordings
 //   node rec.mjs presence-install        Windows: watch for Claude Desktop / claude.ai in the foreground
 //   node rec.mjs presence-uninstall      remove that watcher
+//   node rec.mjs connect codex|gemini    also record while that AI CLI is in use (disconnect to undo)
 //
 // Hooks (hook.mjs) only edit the session list and spawn `reconcile` detached,
 // because SessionEnd hooks get a 1.5 s budget.
@@ -102,6 +103,108 @@ export function spawnDetached(args) {
   spawn(process.execPath, [path.join(HERE, 'rec.mjs'), ...args], {
     detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, CLAUDE_PLUGIN_DATA: DATA },
   }).unref();
+}
+
+// ---- other AI CLIs ------------------------------------------------------------------
+
+// Other CLIs call DATA/hook-launcher.mjs, a path that never changes. It imports
+// hook.mjs from the plugin root recorded in DATA/plugin-root.txt, which every Claude
+// Code session start refreshes, so plugin updates never break their hooks.
+const ROOT_FILE = path.join(DATA, 'plugin-root.txt');
+const LAUNCHER = path.join(DATA, 'hook-launcher.mjs');
+const fwd = (p) => p.replace(/\\/g, '/');
+
+export function rememberPluginRoot() {
+  const root = fwd(path.resolve(HERE, '..'));
+  try { if (fs.readFileSync(ROOT_FILE, 'utf8').trim() === root) return; } catch {}
+  fs.writeFileSync(ROOT_FILE, root);
+}
+
+function writeLauncher() {
+  rememberPluginRoot();
+  fs.writeFileSync(LAUNCHER, `// Written by my-obs (rec.mjs connect). Runs the current my-obs hook.mjs.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+const here = path.dirname(fileURLToPath(import.meta.url));
+process.env.CLAUDE_PLUGIN_DATA = here;
+const root = fs.readFileSync(path.join(here, 'plugin-root.txt'), 'utf8').trim();
+await import(pathToFileURL(path.join(root, 'scripts', 'hook.mjs')).href);
+`);
+}
+
+// Where each CLI keeps user-level hooks, its event names and its timeout unit.
+const CLIS = {
+  codex: {
+    file: path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'hooks.json'),
+    events: { SessionStart: 'start', UserPromptSubmit: 'touch', SessionEnd: 'end' },
+    timeout: (mode) => (mode === 'end' ? 3 : 10), // seconds; SessionEnd allows at most 3
+    after: 'Codex runs new hooks only after you trust them: start codex, type /hooks and trust the three my-obs hooks.',
+  },
+  gemini: {
+    file: path.join(os.homedir(), '.gemini', 'settings.json'),
+    events: { SessionStart: 'start', BeforeAgent: 'touch', SessionEnd: 'end' },
+    timeout: (mode) => (mode === 'end' ? 3000 : 10000), // milliseconds
+    after: 'Restart any open Gemini CLI session.',
+  },
+};
+const isOurs = (h) => /hook-launcher\.mjs/.test(h?.command || '');
+
+function readJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {
+    if (e.code === 'ENOENT') return {};
+    throw new Error(`${file} is not valid JSON; fix it first (${e.message})`);
+  }
+}
+
+function writeJsonWithBackup(file, data) {
+  if (fs.existsSync(file)) fs.copyFileSync(file, `${file}.before-my-obs`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
+}
+
+// Remove every my-obs hook from a CLI's hooks object, dropping groups left empty.
+function stripOurs(hooks = {}) {
+  for (const [ev, groups] of Object.entries(hooks)) {
+    if (!Array.isArray(groups)) continue;
+    hooks[ev] = groups.map((g) => ({ ...g, hooks: (g.hooks || []).filter((h) => !isOurs(h)) })).filter((g) => g.hooks.length);
+    if (!hooks[ev].length) delete hooks[ev];
+  }
+  return hooks;
+}
+
+function connectCli(tool) {
+  const cli = CLIS[tool];
+  if (!cli) throw new Error(`unknown tool "${tool}"; supported: ${Object.keys(CLIS).join(', ')}`);
+  writeLauncher();
+  const cfg = readJson(cli.file);
+  cfg.hooks = stripOurs(cfg.hooks || {});
+  for (const [ev, mode] of Object.entries(cli.events)) {
+    const hook = { type: 'command', command: `node "${fwd(LAUNCHER)}" ${mode} --tool ${tool}`, timeout: cli.timeout(mode) };
+    if (tool === 'gemini') hook.name = `my-obs-${mode}`;
+    (cfg.hooks[ev] ||= []).push({ hooks: [hook] });
+  }
+  writeJsonWithBackup(cli.file, cfg);
+  log(`connected ${tool} (${cli.file})`);
+  console.log(`my-obs hooks added to ${cli.file}. ${cli.after}`);
+}
+
+function disconnectCli(tool) {
+  const cli = CLIS[tool];
+  if (!cli) throw new Error(`unknown tool "${tool}"`);
+  const cfg = readJson(cli.file);
+  if (!cfg.hooks) { console.log(`no my-obs hooks in ${cli.file}`); return; }
+  cfg.hooks = stripOurs(cfg.hooks);
+  if (!Object.keys(cfg.hooks).length) delete cfg.hooks;
+  writeJsonWithBackup(cli.file, cfg);
+  log(`disconnected ${tool}`);
+  console.log(`my-obs hooks removed from ${cli.file}`);
+}
+
+function connectedClis() {
+  return Object.entries(CLIS).filter(([, c]) => {
+    try { return JSON.stringify(readJson(c.file).hooks || {}).includes('hook-launcher.mjs'); } catch { return false; }
+  }).map(([t]) => t);
 }
 
 // ---- OBS --------------------------------------------------------------------------
@@ -222,7 +325,19 @@ async function reconcile(graceSec = 0) {
   if (graceSec > 0) await sleep(graceSec * 1000);
   for (let i = 0; i < 40 && !takeLock(); i++) await sleep(1500);
   try {
-    const state = pruneIdle(readState(), Date.now(), mtimeOf, CFG.idle_minutes * 60000, isAlive);
+    const state = readState();
+    const before = Object.keys(state.sessions);
+    pruneIdle(state, Date.now(), mtimeOf, CFG.idle_minutes * 60000, isAlive);
+    const pruned = before.filter((id) => !state.sessions[id]);
+    // Hooks keep editing the session list while this runs (OBS calls take seconds).
+    // Save only what reconcile owns, on top of the latest file, so a session that
+    // ended or started meanwhile is not overwritten.
+    const save = () => {
+      const cur = readState();
+      for (const id of pruned) delete cur.sessions[id];
+      for (const k of ['owned', 'prevProfile', 'prevScene']) cur[k] = state[k];
+      writeState(cur);
+    };
     const obs = await tryConnect();
     const rs = obs ? await obs.call('GetRecordStatus') : {};
     const recording = Boolean(rs.outputActive); const paused = Boolean(rs.outputPaused);
@@ -232,7 +347,7 @@ async function reconcile(graceSec = 0) {
     const grace = CFG.grace_minutes * 60;
     if (action === 'stop' && graceSec === 0 && grace > 0 && !state.disabled) {
       // never stop straight away: a waiter re-checks after the grace period
-      writeState(state);
+      save();
       spawnDetached(['reconcile', '--grace', String(grace)]);
       return;
     }
@@ -245,7 +360,7 @@ async function reconcile(graceSec = 0) {
       }
     }
     if (action === 'stop') { await stopRecording(state); spawnDetached(['upload']); }
-    writeState(state);
+    save();
   } finally { fs.rmSync(LOCK_FILE, { force: true }); }
 }
 
@@ -368,6 +483,7 @@ async function status() {
     inCall: inCall(s, Date.now()) ? s.callApp : false,
     autoRecording: s.disabled ? 'off' : 'on', startedByMyObs: s.owned,
     activeSessions: Object.keys(s.sessions).length,
+    otherClis: connectedClis(),
     presenceWatcher: process.platform === 'win32' ? (presenceRunning() ? 'running' : 'off') : 'n/a',
     recordingFolder: CFG.recording_folder, upload: CFG.upload_command ? 'on' : 'off', log: LOG_FILE,
   }, null, 2));
@@ -383,6 +499,8 @@ async function main() {
     case 'upload': return upload();
     case 'watch': return watch();
     case 'presence': return presence();
+    case 'connect': return connectCli(rest[0]);
+    case 'disconnect': return disconnectCli(rest[0]);
     case 'call': return callSignal(rest[0] === '--apps' ? String(rest[1] || '').split(',') : []);
     case 'presence-install': presenceInstall(); return status();
     case 'presence-uninstall': presenceUninstall(); return status();
@@ -400,7 +518,7 @@ async function main() {
     }
     case 'off': s.disabled = true; delete s.sessions.manual; writeState(s); await reconcile(); return status();
     case 'on': s.disabled = false; writeState(s); await reconcile(); return status();
-    default: console.log('usage: rec.mjs status|start|stop|off|on|upload|presence-install|presence-uninstall|reconcile [--grace N]');
+    default: console.log('usage: rec.mjs status|start|stop|off|on|upload|connect <codex|gemini>|disconnect <codex|gemini>|presence-install|presence-uninstall|reconcile [--grace N]');
   }
 }
 

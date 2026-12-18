@@ -1,7 +1,7 @@
 ---
 name: rec
 description: Check or control my-obs screen recording. Use when the user asks whether they are being recorded, wants recording paused for sensitive work ("stop recording", "don't record this", "go off the record"), wants it back on, wants to record work outside Claude Code, or asks where recordings are.
-argument-hint: "[status | off | on | start | stop | upload]"
+argument-hint: "[status | off | on | start | stop | upload | connect <codex|gemini>]"
 ---
 
 my-obs records the screen with OBS while any Claude Code session is active, and (on Windows, with the presence watcher installed) while the Claude Desktop app or claude.ai is in use. Hooks start it for local Claude Code sessions; the watcher covers Desktop chat, Projects threads and claude.ai, which run no local hooks. It stops after the last session ends (plus a grace period) or after everything has been idle. During a call (Zoom, Teams, Meet in a browser, Slack, Discord, Webex using the microphone) the watcher pauses the recording; status shows "paused": true and "inCall" with the app.
@@ -22,6 +22,8 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/rec.mjs" <command>
 | Push finished files now | `upload` | Runs the configured upload command on finished recordings |
 | Also record Claude Desktop / Projects / claude.ai work | `presence-install` | Windows: adds a hidden startup watcher and starts it |
 | Stop watching the Desktop app | `presence-uninstall` | Removes the watcher |
+| Also record while Codex or Gemini CLI is in use | `connect codex` / `connect gemini` | Adds my-obs hooks to that CLI's user settings; Codex then needs `/hooks` → trust once |
+| Stop recording for that CLI | `disconnect codex` / `disconnect gemini` | Removes those hooks |
 
 If `$ARGUMENTS` names one of these commands, run it directly.
 
