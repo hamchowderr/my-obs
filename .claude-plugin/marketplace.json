@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "my-obs",
-  "description": "my-obs: OBS screen recording that follows your Claude Code sessions.",
+  "description": "my-obs: OBS screen recording that follows your AI coding sessions.",
   "owner": {
     "name": "Otaku Solutions"
   },
@@ -9,8 +9,8 @@
     {
       "name": "my-obs",
       "source": "./",
-      "description": "OBS records your screen while you work in Claude Code: starts when a session starts, stops after the last session ends or goes idle, and can hand finished files to an upload command.",
-      "version": "0.5.0",
+      "description": "OBS records your screen while you work in Claude Code, Codex, Gemini CLI or Grok Build: starts when a session starts, stops after the last one ends or goes idle, pauses during calls on Windows, and can hand finished files to an upload command.",
+      "version": "0.6.0",
       "author": {
         "name": "Otaku Solutions"
       },

@@ -1,7 +1,7 @@
 {
   "name": "my-obs",
-  "description": "OBS records your screen while you work in Claude Code: starts when a session starts, stops after the last session ends or goes idle, and can hand finished files to an upload command.",
-  "version": "0.5.0",
+  "description": "OBS records your screen while you work in Claude Code, Codex, Gemini CLI or Grok Build: starts when a session starts, stops after the last one ends or goes idle, pauses during calls on Windows, and can hand finished files to an upload command.",
+  "version": "0.6.0",
   "author": {
     "name": "Otaku Solutions",
     "url": "https://otakusolutions.io"
@@ -12,7 +12,7 @@
     "recording_folder": {
       "type": "directory",
       "title": "Recording folder",
-      "description": "Where OBS saves recordings. Must match the Recording Path in the OBS profile below. Default: Videos\\Dev Recordings in your home folder."
+      "description": "Where OBS saves recordings. Default: Videos/Dev Recordings in your home folder. Run /my-obs:rec setup again after changing it."
     },
     "obs_profile": {
       "type": "string",
