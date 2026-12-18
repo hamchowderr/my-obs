@@ -1,0 +1,280 @@
+#!/usr/bin/env node
+// my-obs: OBS records the screen while a Claude Code session is active.
+//
+//   node rec.mjs status                  what OBS and the tracker think
+//   node rec.mjs start | stop            manual override (work outside Claude Code)
+//   node rec.mjs off | on                pause auto-recording (sensitive work) / resume it
+//   node rec.mjs reconcile [--grace N]   start/stop OBS to match active sessions
+//   node rec.mjs upload                  run the upload command on finished recordings
+//
+// Hooks (hook.mjs) only edit the session list and spawn `reconcile` detached,
+// because SessionEnd hooks get a 1.5 s budget.
+
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { connectObs } from './obs-client.mjs';
+import { emptyState, decide, pruneIdle, finishedFiles, objectKey } from './lib.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+// ---- data dir + config ----------------------------------------------------------
+
+function dataDir() {
+  if (process.env.CLAUDE_PLUGIN_DATA) return process.env.CLAUDE_PLUGIN_DATA;
+  // Run by hand or from the skill: find the plugin's data dir (my-obs@<marketplace>).
+  const base = path.join(os.homedir(), '.claude', 'plugins', 'data');
+  try {
+    const hit = fs.readdirSync(base).find((n) => /^my-obs-/.test(n));
+    if (hit) return path.join(base, hit);
+  } catch {}
+  return path.join(os.homedir(), '.claude', 'state', 'my-obs');
+}
+
+export const DATA = dataDir();
+fs.mkdirSync(DATA, { recursive: true });
+const STATE_FILE = path.join(DATA, 'state.json');
+const CONFIG_FILE = path.join(DATA, 'config.json');
+const LOCK_FILE = path.join(DATA, 'reconcile.lock');
+const LOG_FILE = path.join(DATA, 'rec.log');
+
+const DEFAULTS = {
+  recording_folder: path.join(os.homedir(), 'Videos', 'Dev Recordings'),
+  obs_profile: 'Dev Recording',
+  obs_scene: 'Screen Only',
+  idle_minutes: 30,
+  grace_minutes: 10,
+  upload_command: '',
+  obs_path: 'C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe',
+};
+
+// Hooks get userConfig as CLAUDE_PLUGIN_OPTION_<KEY>; save it so the CLI and the
+// detached workers (which may run without those vars) see the same values.
+function loadConfig() {
+  let saved = {};
+  try { saved = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch {}
+  const fromEnv = {};
+  for (const k of Object.keys(DEFAULTS)) {
+    const v = process.env[`CLAUDE_PLUGIN_OPTION_${k.toUpperCase()}`];
+    if (v !== undefined) fromEnv[k] = v;
+  }
+  if (Object.keys(fromEnv).length) {
+    saved = { ...saved, ...fromEnv };
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify(saved, null, 2));
+  }
+  const c = { ...DEFAULTS };
+  for (const [k, v] of Object.entries(saved)) if (v !== '' && v !== null) c[k] = v;
+  c.idle_minutes = Number(c.idle_minutes) || DEFAULTS.idle_minutes;
+  c.grace_minutes = Number(c.grace_minutes) >= 0 ? Number(c.grace_minutes) : DEFAULTS.grace_minutes;
+  return c;
+}
+
+export const CFG = loadConfig();
+const OBS_CFG = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'obs-studio');
+const WS_CONFIG = path.join(OBS_CFG, 'plugin_config', 'obs-websocket', 'config.json');
+
+export function log(msg) {
+  fs.appendFileSync(LOG_FILE, `${new Date().toISOString()} ${msg}\n`);
+}
+
+export function readState() {
+  try { return { ...emptyState(), ...JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) }; }
+  catch { return emptyState(); }
+}
+
+export function writeState(s) {
+  const tmp = `${STATE_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(s, null, 2));
+  fs.renameSync(tmp, STATE_FILE);
+}
+
+const mtimeOf = (p) => { try { return fs.statSync(p).mtimeMs; } catch { return null; } };
+// Signal 0 checks existence only. EPERM means the process exists but belongs to someone else.
+const isAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Detached, hidden child that outlives the caller (hooks exit immediately).
+export function spawnDetached(args) {
+  spawn(process.execPath, [path.join(HERE, 'rec.mjs'), ...args], {
+    detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, CLAUDE_PLUGIN_DATA: DATA },
+  }).unref();
+}
+
+// ---- OBS --------------------------------------------------------------------------
+
+// The websocket password stays in OBS's own config; it is read, never copied or printed.
+async function connect() {
+  const ws = JSON.parse(fs.readFileSync(WS_CONFIG, 'utf8'));
+  if (!ws.server_enabled) throw new Error('obs-websocket is off: OBS > Tools > WebSocket Server Settings');
+  return connectObs({ port: ws.server_port || 4455, password: ws.auth_required ? ws.server_password : undefined });
+}
+
+async function tryConnect() {
+  try { return await connect(); } catch { return null; }
+}
+
+function savedProfile() {
+  try {
+    const ini = fs.readFileSync(path.join(OBS_CFG, 'user.ini'), 'utf8');
+    return ini.match(/^Profile=(.*)$/m)?.[1]?.trim() || null;
+  } catch { return null; }
+}
+
+// Connect, launching OBS minimized to the tray if it isn't running.
+async function connectOrLaunch() {
+  let obs = await tryConnect();
+  if (obs) return { obs, launchedProfile: null };
+  const before = savedProfile();
+  log(`launching OBS (saved profile: ${before})`);
+  spawn(CFG.obs_path, ['--minimize-to-tray', '--disable-shutdown-check'], {
+    cwd: path.dirname(CFG.obs_path), detached: true, stdio: 'ignore',
+  }).unref();
+  for (let i = 0; i < 30 && !obs; i++) { await sleep(1000); obs = await tryConnect(); }
+  if (!obs) throw new Error('OBS did not open its websocket within 30 s');
+  return { obs, launchedProfile: before };
+}
+
+async function isRecording(obs) {
+  return (await obs.call('GetRecordStatus')).outputActive;
+}
+
+async function startRecording(state) {
+  const { obs, launchedProfile } = await connectOrLaunch();
+  try {
+    if (await isRecording(obs)) { log('start skipped: OBS already recording (not ours)'); return; }
+    const { currentProfileName } = await obs.call('GetProfileList');
+    state.prevProfile = launchedProfile || currentProfileName;
+    if (currentProfileName !== CFG.obs_profile) {
+      await obs.call('SetCurrentProfile', { profileName: CFG.obs_profile });
+      await sleep(1500); // a profile switch reloads the outputs
+    }
+    try {
+      state.prevScene = (await obs.call('GetCurrentProgramScene')).currentProgramSceneName;
+      if (CFG.obs_scene) await obs.call('SetCurrentProgramScene', { sceneName: CFG.obs_scene });
+    } catch (e) { log(`scene switch skipped: ${e.message}`); }
+    await obs.call('StartRecord');
+    state.owned = true;
+    log(`recording started (profile ${CFG.obs_profile}, was ${state.prevProfile})`);
+  } finally { obs.disconnect(); }
+}
+
+async function stopRecording(state) {
+  const obs = await tryConnect();
+  if (!obs) { state.owned = false; log('stop: OBS not running'); return null; }
+  try {
+    let out = null;
+    if (await isRecording(obs)) out = (await obs.call('StopRecord')).outputPath;
+    await sleep(1500);
+    if (state.prevScene) await obs.call('SetCurrentProgramScene', { sceneName: state.prevScene }).catch(() => {});
+    if (state.prevProfile && state.prevProfile !== CFG.obs_profile) {
+      await obs.call('SetCurrentProfile', { profileName: state.prevProfile }).catch((e) => log(`profile restore failed: ${e.message}`));
+    }
+    state.owned = false; state.prevProfile = null; state.prevScene = null;
+    log(`recording stopped: ${out}`);
+    return out;
+  } finally { obs.disconnect(); }
+}
+
+// ---- reconcile (single flight) --------------------------------------------------------
+
+function takeLock() {
+  try {
+    if (Date.now() - fs.statSync(LOCK_FILE).mtimeMs > 120000) fs.rmSync(LOCK_FILE, { force: true }); // stale
+  } catch {}
+  try { fs.writeFileSync(LOCK_FILE, String(process.pid), { flag: 'wx' }); return true; }
+  catch { return false; }
+}
+
+async function reconcile(graceSec = 0) {
+  if (graceSec > 0) await sleep(graceSec * 1000);
+  for (let i = 0; i < 40 && !takeLock(); i++) await sleep(1500);
+  try {
+    const state = pruneIdle(readState(), Date.now(), mtimeOf, CFG.idle_minutes * 60000, isAlive);
+    const obs = await tryConnect();
+    const recording = obs ? await isRecording(obs) : false;
+    obs?.disconnect();
+    if (!recording && state.owned) { state.owned = false; log('recording ended outside my-obs'); }
+    const action = decide(state, recording);
+    const grace = CFG.grace_minutes * 60;
+    if (action === 'stop' && graceSec === 0 && grace > 0 && !state.disabled) {
+      // never stop straight away: a waiter re-checks after the grace period
+      writeState(state);
+      spawnDetached(['reconcile', '--grace', String(grace)]);
+      return;
+    }
+    if (action === 'start') await startRecording(state);
+    if (action === 'stop') { await stopRecording(state); spawnDetached(['upload']); }
+    writeState(state);
+  } finally { fs.rmSync(LOCK_FILE, { force: true }); }
+}
+
+// ---- upload -------------------------------------------------------------------------------
+
+// upload_command runs once per finished file, with {file} (full path) and {key}
+// (YYYY/MM/DD/<name>) filled in. It must remove the local file on success
+// (e.g. `rclone moveto "{file}" "r2:bucket/{key}"`). Empty = keep files locally.
+async function upload() {
+  if (!CFG.upload_command || !fs.existsSync(CFG.recording_folder)) return;
+  const obs = await tryConnect();
+  const recording = obs ? await isRecording(obs) : false;
+  obs?.disconnect();
+  const files = fs.readdirSync(CFG.recording_folder)
+    .filter((n) => /\.(mp4|mkv|mov)$/i.test(n))
+    .map((n) => { const p = path.join(CFG.recording_folder, n); return { name: n, path: p, mtime: fs.statSync(p).mtimeMs }; });
+  for (const f of finishedFiles(files, recording, Date.now())) {
+    const cmd = CFG.upload_command.replaceAll('{file}', f.path).replaceAll('{key}', objectKey(f.name, f.mtime));
+    const r = spawnSync(cmd, { shell: true, windowsHide: true, encoding: 'utf8' });
+    log(r.status === 0 ? `uploaded ${f.name}` : `upload failed ${f.name}: ${(r.stderr || r.error?.message || '').trim().slice(0, 400)}`);
+  }
+}
+
+// ---- CLI ------------------------------------------------------------------------------------
+
+async function status() {
+  const s = readState();
+  const obs = await tryConnect();
+  let recording = null; let profile = null;
+  if (obs) {
+    recording = await isRecording(obs);
+    profile = (await obs.call('GetProfileList')).currentProfileName;
+    obs.disconnect();
+  }
+  console.log(JSON.stringify({
+    obs: obs ? 'running' : 'not running or websocket off', recording, profile,
+    autoRecording: s.disabled ? 'off' : 'on', startedByMyObs: s.owned,
+    activeSessions: Object.keys(s.sessions).length,
+    recordingFolder: CFG.recording_folder, upload: CFG.upload_command ? 'on' : 'off', log: LOG_FILE,
+  }, null, 2));
+}
+
+async function main() {
+  const [cmd, ...rest] = process.argv.slice(2);
+  const grace = rest[0] === '--grace' ? Number(rest[1]) : 0;
+  const s = readState();
+  switch (cmd) {
+    case 'status': return status();
+    case 'reconcile': return reconcile(grace);
+    case 'upload': return upload();
+    case 'start':
+      s.sessions.manual = { transcript: null, lastSeen: Date.now() + 365 * 864e5 };
+      s.disabled = false; writeState(s);
+      await reconcile(); return status();
+    case 'stop': {
+      delete s.sessions.manual;
+      const out = await stopRecording(s);
+      writeState(s);
+      if (out) spawnDetached(['upload']);
+      console.log(out ? `saved ${out}` : 'nothing was recording');
+      return;
+    }
+    case 'off': s.disabled = true; delete s.sessions.manual; writeState(s); await reconcile(); return status();
+    case 'on': s.disabled = false; writeState(s); await reconcile(); return status();
+    default: console.log('usage: rec.mjs status|start|stop|off|on|reconcile [--grace N]|upload');
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((e) => { log(`error: ${e.stack || e.message}`); console.error(e.message); process.exitCode = 1; });
+}

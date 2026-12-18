@@ -1,0 +1,21 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "my-obs",
+  "description": "my-obs: OBS screen recording that follows your Claude Code sessions.",
+  "owner": {
+    "name": "Otaku Solutions"
+  },
+  "plugins": [
+    {
+      "name": "my-obs",
+      "source": "./",
+      "description": "OBS records your screen while you work in Claude Code: starts when a session starts, stops after the last session ends or goes idle, and can hand finished files to an upload command.",
+      "version": "0.1.0",
+      "author": {
+        "name": "Otaku Solutions"
+      },
+      "license": "MIT",
+      "keywords": ["obs", "screen-recording", "content", "hooks"]
+    }
+  ]
+}

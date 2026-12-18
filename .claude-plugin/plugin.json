@@ -1,0 +1,51 @@
+{
+  "name": "my-obs",
+  "description": "OBS records your screen while you work in Claude Code: starts when a session starts, stops after the last session ends or goes idle, and can hand finished files to an upload command.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Otaku Solutions",
+    "url": "https://otakusolutions.io"
+  },
+  "license": "MIT",
+  "keywords": ["obs", "screen-recording", "content", "hooks"],
+  "userConfig": {
+    "recording_folder": {
+      "type": "directory",
+      "title": "Recording folder",
+      "description": "Where OBS saves recordings. Must match the Recording Path in the OBS profile below. Default: Videos\\Dev Recordings in your home folder."
+    },
+    "obs_profile": {
+      "type": "string",
+      "title": "OBS profile",
+      "description": "OBS profile to switch to while recording. Your previous profile is restored afterwards.",
+      "default": "Dev Recording"
+    },
+    "obs_scene": {
+      "type": "string",
+      "title": "OBS scene",
+      "description": "Scene to record. Leave empty to keep the current scene.",
+      "default": "Screen Only"
+    },
+    "idle_minutes": {
+      "type": "number",
+      "title": "Idle minutes",
+      "description": "A session with no prompts or Claude activity for this long stops counting. Recording resumes on your next prompt.",
+      "default": 30,
+      "min": 5,
+      "max": 240
+    },
+    "grace_minutes": {
+      "type": "number",
+      "title": "Grace minutes",
+      "description": "Wait this long after the last session ends before stopping, so a quick restart does not cut the file.",
+      "default": 10,
+      "min": 0,
+      "max": 60
+    },
+    "upload_command": {
+      "type": "string",
+      "title": "Upload command",
+      "description": "Optional. Runs once per finished recording with {file} and {key} (YYYY/MM/DD/name) filled in, and must delete the local file on success. Example: rclone moveto \"{file}\" \"r2:my-bucket/{key}\". Empty keeps files locally."
+    }
+  }
+}

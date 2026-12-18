@@ -1,0 +1,2 @@
+{ "name": "my-obs", "private": true, "type": "module", "scripts": { "test": "node --test scripts/*.test.mjs" }, "engines": { "node": ">=22" } }
+
