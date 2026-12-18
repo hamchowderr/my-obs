@@ -8,7 +8,7 @@
 //   node rec.mjs upload                  run the upload command on finished recordings
 //   node rec.mjs presence-install        Windows: watch for Claude Desktop / claude.ai in the foreground
 //   node rec.mjs presence-uninstall      remove that watcher
-//   node rec.mjs connect codex|gemini    also record while that AI CLI is in use (disconnect to undo)
+//   node rec.mjs connect codex|gemini|grok  also record while that AI CLI is in use (disconnect to undo)
 //
 // Hooks (hook.mjs) only edit the session list and spawn `reconcile` detached,
 // because SessionEnd hooks get a 1.5 s budget.
@@ -147,6 +147,14 @@ const CLIS = {
     timeout: (mode) => (mode === 'end' ? 3000 : 10000), // milliseconds
     after: 'Restart any open Gemini CLI session.',
   },
+  grok: {
+    // Grok Build CLI reads every *.json in ~/.grok/hooks, so my-obs owns this whole file.
+    file: path.join(os.homedir(), '.grok', 'hooks', 'my-obs.json'),
+    ownFile: true,
+    events: { SessionStart: 'start', UserPromptSubmit: 'touch', SessionEnd: 'end' },
+    timeout: (mode) => (mode === 'end' ? 3 : 10), // seconds
+    after: 'Restart any open grok session.',
+  },
 };
 const isOurs = (h) => /hook-launcher\.mjs/.test(h?.command || '');
 
@@ -177,7 +185,7 @@ function connectCli(tool) {
   const cli = CLIS[tool];
   if (!cli) throw new Error(`unknown tool "${tool}"; supported: ${Object.keys(CLIS).join(', ')}`);
   writeLauncher();
-  const cfg = readJson(cli.file);
+  const cfg = cli.ownFile ? {} : readJson(cli.file);
   cfg.hooks = stripOurs(cfg.hooks || {});
   for (const [ev, mode] of Object.entries(cli.events)) {
     const hook = { type: 'command', command: `node "${fwd(LAUNCHER)}" ${mode} --tool ${tool}`, timeout: cli.timeout(mode) };
@@ -192,6 +200,12 @@ function connectCli(tool) {
 function disconnectCli(tool) {
   const cli = CLIS[tool];
   if (!cli) throw new Error(`unknown tool "${tool}"`);
+  if (cli.ownFile) {
+    fs.rmSync(cli.file, { force: true });
+    log(`disconnected ${tool}`);
+    console.log(`removed ${cli.file}`);
+    return;
+  }
   const cfg = readJson(cli.file);
   if (!cfg.hooks) { console.log(`no my-obs hooks in ${cli.file}`); return; }
   cfg.hooks = stripOurs(cfg.hooks);
@@ -518,7 +532,7 @@ async function main() {
     }
     case 'off': s.disabled = true; delete s.sessions.manual; writeState(s); await reconcile(); return status();
     case 'on': s.disabled = false; writeState(s); await reconcile(); return status();
-    default: console.log('usage: rec.mjs status|start|stop|off|on|upload|connect <codex|gemini>|disconnect <codex|gemini>|presence-install|presence-uninstall|reconcile [--grace N]');
+    default: console.log('usage: rec.mjs status|start|stop|off|on|upload|connect <codex|gemini|grok>|disconnect <codex|gemini|grok>|presence-install|presence-uninstall|reconcile [--grace N]');
   }
 }
 

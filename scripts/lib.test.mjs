@@ -137,3 +137,15 @@ test('scripted CLI runs are recognised as headless', () => {
   assert.equal(isHeadless('gemini', 'node C:/npm/gemini-cli/dist/index.js -p "hi"'), true);
   assert.equal(isHeadless('gemini', 'node C:/npm/gemini-cli/dist/index.js'), false);
 });
+
+test('Grok Build: owning process and scripted runs', () => {
+  const procs = [
+    { ProcessId: 1, ParentProcessId: 0, Name: 'pwsh.exe' },
+    { ProcessId: 2, ParentProcessId: 1, Name: 'grok.exe', CommandLine: 'grok' },
+    { ProcessId: 3, ParentProcessId: 2, Name: 'node.exe', CommandLine: 'node hook-launcher.mjs start --tool grok' },
+  ];
+  assert.equal(findAncestor(procs, 3, TOOL_PROCESS.grok), 2);
+  assert.equal(isHeadless('grok', 'C:\\Users\\x\\.grok\\bin\\grok.exe -p "explain"'), true);
+  assert.equal(isHeadless('grok', 'C:\\Users\\x\\.grok\\bin\\grok.exe'), false);
+  assert.deepEqual(hookInput('grok', { sessionId: 'g1', hookEventName: 'SessionStart' }), { id: 'grok:g1', transcript: null });
+});

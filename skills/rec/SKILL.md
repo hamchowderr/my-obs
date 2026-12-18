@@ -1,7 +1,7 @@
 ---
 name: rec
 description: Check or control my-obs screen recording. Use when the user asks whether they are being recorded, wants recording paused for sensitive work ("stop recording", "don't record this", "go off the record"), wants it back on, wants to record work outside Claude Code, or asks where recordings are.
-argument-hint: "[status | off | on | start | stop | upload | connect <codex|gemini>]"
+argument-hint: "[status | off | on | start | stop | upload | connect <codex|gemini|grok>]"
 ---
 
 my-obs records the screen with OBS while any Claude Code session is active, and (on Windows, with the presence watcher installed) while the Claude Desktop app or claude.ai is in use. Hooks start it for local Claude Code sessions; the watcher covers Desktop chat, Projects threads and claude.ai, which run no local hooks. It stops after the last session ends (plus a grace period) or after everything has been idle. During a call (Zoom, Teams, Meet in a browser, Slack, Discord, Webex using the microphone) the watcher pauses the recording; status shows "paused": true and "inCall" with the app.

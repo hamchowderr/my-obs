@@ -110,11 +110,14 @@ export function findAncestor(procs, pid, test) {
 export const TOOL_PROCESS = {
   codex: (p) => /^codex(\.exe)?$/i.test(p.Name),
   gemini: (p) => /^node(\.exe)?$/i.test(p.Name) && /gemini/i.test(p.CommandLine || ''),
+  // grok.exe is a copy of agent-host.exe, which can also run hooks from its daemon
+  grok: (p) => /^(grok|agent-host)(\.exe)?$/i.test(p.Name),
 };
 
 // Scripted runs are not someone working: `codex exec ...`, `gemini -p ...` / `--prompt`.
 export function isHeadless(tool, commandLine) {
   if (tool === 'codex') return /(^|\s)(exec|e)(\s|$)/.test(commandLine);
   if (tool === 'gemini') return /(^|\s)(-p|--prompt)(\s|=|$)/.test(commandLine);
+  if (tool === 'grok') return /(^|\s)(-p|--print|--prompt)(\s|=|$)/.test(commandLine);
   return false;
 }
