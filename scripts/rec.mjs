@@ -112,7 +112,9 @@ async function connect() {
 }
 
 async function tryConnect() {
-  try { return await connect(); } catch { return null; }
+  let obs;
+  try { obs = await connect(); } catch { return null; }
+  try { await waitReady(obs); return obs; } catch { obs.disconnect(); return null; }
 }
 
 function savedProfile() {
@@ -128,12 +130,37 @@ async function connectOrLaunch() {
   if (obs) return { obs, launchedProfile: null };
   const before = savedProfile();
   log(`launching OBS (saved profile: ${before})`);
-  spawn(CFG.obs_path, ['--minimize-to-tray', '--disable-shutdown-check'], {
-    cwd: path.dirname(CFG.obs_path), detached: true, stdio: 'ignore',
-  }).unref();
+  launchObs();
   for (let i = 0; i < 30 && !obs; i++) { await sleep(1000); obs = await tryConnect(); }
   if (!obs) throw new Error('OBS did not open its websocket within 30 s');
+  await waitReady(obs);
   return { obs, launchedProfile: before };
+}
+
+// Start OBS through the WMI process service so it is nobody's child: an OBS
+// launched as a descendant of a hook process was terminated about 48 s later
+// (no crash report, log cut off mid-recording; seen 2026-12-18 on CC 2.1.348).
+function launchObs() {
+  if (process.platform !== 'win32') {
+    spawn(CFG.obs_path, ['--minimize-to-tray', '--disable-shutdown-check'], {
+      cwd: path.dirname(CFG.obs_path), detached: true, stdio: 'ignore',
+    }).unref();
+    return;
+  }
+  const q = (s) => s.replace(/'/g, "''");
+  const cmdLine = `"${CFG.obs_path}" --minimize-to-tray --disable-shutdown-check`;
+  const ps = `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${q(cmdLine)}'; CurrentDirectory = '${q(path.dirname(CFG.obs_path))}' }; exit $r.ReturnValue`;
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], { windowsHide: true, encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`OBS launch through WMI failed (${r.status}): ${(r.stderr || '').trim().slice(0, 300)}`);
+}
+
+// Right after the websocket opens, OBS answers 207 "not ready" until it has loaded.
+async function waitReady(obs) {
+  for (let i = 0; i < 30; i++) {
+    try { await obs.call('GetRecordStatus'); return; }
+    catch (e) { if (!/\(207/.test(e.message)) throw e; await sleep(1000); }
+  }
+  throw new Error('OBS stayed "not ready" for 30 s');
 }
 
 async function isRecording(obs) {
