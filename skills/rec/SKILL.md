@@ -4,7 +4,7 @@ description: Check or control my-obs screen recording. Use when the user asks wh
 argument-hint: "[status | off | on | start | stop | upload]"
 ---
 
-my-obs records the screen with OBS while any Claude Code session is active, and (on Windows, with the presence watcher installed) while the Claude Desktop app or claude.ai is in use. Hooks start it for local Claude Code sessions; the watcher covers Desktop chat, Projects threads and claude.ai, which run no local hooks. It stops after the last session ends (plus a grace period) or after everything has been idle.
+my-obs records the screen with OBS while any Claude Code session is active, and (on Windows, with the presence watcher installed) while the Claude Desktop app or claude.ai is in use. Hooks start it for local Claude Code sessions; the watcher covers Desktop chat, Projects threads and claude.ai, which run no local hooks. It stops after the last session ends (plus a grace period) or after everything has been idle. During a call (Zoom, Teams, Meet in a browser, Slack, Discord, Webex using the microphone) the watcher pauses the recording; status shows "paused": true and "inCall" with the app.
 
 Run the command with Bash, then report the result in one or two plain sentences:
 

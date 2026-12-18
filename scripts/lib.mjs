@@ -5,7 +5,7 @@ export const IDLE_MS = 30 * 60 * 1000; // a session with no activity for this lo
 export const GRACE_SEC = 10 * 60; // wait after the last session ends before stopping
 
 export function emptyState() {
-  return { sessions: {}, owned: false, prevProfile: null, prevScene: null, disabled: false };
+  return { sessions: {}, owned: false, prevProfile: null, prevScene: null, disabled: false, callSeen: null, callApp: null };
 }
 
 export function touchSession(state, id, transcript, now, pid = null) {
@@ -35,14 +35,34 @@ export function pruneIdle(state, now, mtimeOf, idleMs = IDLE_MS, isAlive = () =>
   return state;
 }
 
-// recording: whether OBS is recording now. Returns 'start' | 'stop' | 'none'.
-// Only a recording this tool started is ever stopped; a recording Chowderr
-// started by hand is left alone.
-export function decide(state, recording) {
+// ---- calls ----
+// Programs that hold the microphone during a call. Browsers count because Google
+// Meet (and any web call) runs in them; msedgewebview2 hosts the Teams app.
+// Dictation tools (Wispr Flow) and OBS itself are not calls.
+export const CALL_TTL_MS = 3 * 60 * 1000; // the watcher re-reports a call every minute
+const CALL_APP = /^(zoom|cpthost|ms-teams|teams|msteams|msedgewebview2|chrome|msedge|firefox|brave|arc|opera|vivaldi|slack|discord|webex|ciscocollabhost|skype|whatsapp|signal|gotomeeting|g2m)/i;
+
+// names: process names holding the mic now. Returns the first call app, or null.
+export function callApp(names) {
+  return names.map((n) => String(n).trim().replace(/\.exe$/i, '')).find((n) => n && CALL_APP.test(n)) || null;
+}
+
+export function inCall(state, now, ttl = CALL_TTL_MS) {
+  return Boolean(state.callSeen && now - state.callSeen < ttl);
+}
+
+// recording/paused: OBS's record state now. Returns 'start' | 'stop' | 'pause' | 'resume' | 'none'.
+// Only a recording this tool started is ever stopped or paused; a recording
+// Chowderr started by hand is left alone. Nothing starts during a call, and a
+// my-obs recording pauses for the call and resumes after it.
+export function decide(state, recording, paused = false, now = Date.now()) {
   const active = Object.keys(state.sessions).length > 0;
+  const call = inCall(state, now);
   if (state.disabled) return state.owned && recording ? 'stop' : 'none';
-  if (active && !recording) return 'start';
   if (!active && recording && state.owned) return 'stop';
+  if (active && !recording) return call ? 'none' : 'start';
+  if (recording && state.owned && call && !paused) return 'pause';
+  if (recording && state.owned && !call && paused) return 'resume';
   return 'none';
 }
 

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyState, touchSession, removeSession, pruneIdle, decide, finishedFiles, objectKey, IDLE_MS } from './lib.mjs';
+import { emptyState, touchSession, removeSession, pruneIdle, decide, finishedFiles, objectKey, IDLE_MS, callApp, inCall, CALL_TTL_MS } from './lib.mjs';
 
 const T = 1_700_000_000_000;
 
@@ -63,4 +63,41 @@ test('upload skips the file being written and fresh files', () => {
 test('object key is dated by local write time', () => {
   const m = new Date(2026, 11, 7, 9, 0).getTime();
   assert.equal(objectKey('2026-12-07 09-00-00.mp4', m), '2026/12/07/2026-12-07 09-00-00.mp4');
+});
+
+
+test('call apps are recognised; dictation, OBS and Claude are not calls', () => {
+  assert.equal(callApp(['obs64', 'Zoom']), 'Zoom');
+  assert.equal(callApp(['chrome.exe']), 'chrome');
+  assert.equal(callApp(['ms-teams']), 'ms-teams');
+  assert.equal(callApp(['msedgewebview2']), 'msedgewebview2');
+  assert.equal(callApp(['Wispr Flow', 'obs64', 'claude', 'ffmpeg']), null);
+  assert.equal(callApp([]), null);
+  assert.equal(callApp(['']), null);
+});
+
+test('a call pauses my-obs recording and the end of the call resumes it', () => {
+  const s = touchSession(emptyState(), 'a', null, T);
+  s.owned = true; s.callSeen = T;
+  assert.equal(decide(s, true, false, T + 1000), 'pause');
+  assert.equal(decide(s, true, true, T + 1000), 'none');
+  s.callSeen = null;
+  assert.equal(decide(s, true, true, T + 1000), 'resume');
+  assert.equal(decide(s, true, false, T + 1000), 'none');
+});
+
+test('nothing starts during a call; a call report expires if the watcher stops reporting', () => {
+  const s = touchSession(emptyState(), 'a', null, T);
+  s.callSeen = T;
+  assert.equal(decide(s, false, false, T + 1000), 'none');
+  assert.equal(inCall(s, T + CALL_TTL_MS + 1), false);
+  assert.equal(decide(s, false, false, T + CALL_TTL_MS + 1), 'start');
+});
+
+test('a recording started by hand is never paused; sessions ending during a call still stop', () => {
+  const s = touchSession(emptyState(), 'a', null, T);
+  s.callSeen = T; s.owned = false;
+  assert.equal(decide(s, true, false, T + 1000), 'none');
+  removeSession(s, 'a'); s.owned = true;
+  assert.equal(decide(s, true, true, T + 1000), 'stop');
 });

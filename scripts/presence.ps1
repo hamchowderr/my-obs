@@ -2,11 +2,21 @@
 # the Claude Desktop app (chat, Code tab, Projects threads) and claude.ai in a browser.
 # Every 15 s: if a Claude window is in the foreground and keyboard or mouse input
 # happened in the last 2 minutes, tell rec.mjs. rec.mjs keeps recording until
-# idle_minutes after the last such moment. Runs hidden from a logon task.
+# idle_minutes after the last such moment.
+# It also reports which programs hold the microphone, so rec.mjs can pause the
+# recording during Zoom, Teams, Meet and other calls. Runs hidden from a shortcut
+# in the Windows Startup folder.
 param([int]$IntervalSec = 15, [int]$ActiveInputSec = 120, [switch]$Probe)
 
 $ErrorActionPreference = 'Stop'
 $rec = Join-Path $PSScriptRoot 'rec.mjs'
+Add-Type -Path (Join-Path $PSScriptRoot 'MicSessions.cs')
+
+# Process names with an active microphone session, OBS left out, sorted.
+function Get-MicApps {
+  @([MyObs.MicSessions]::ActivePids() | ForEach-Object { (Get-Process -Id $_ -ErrorAction SilentlyContinue).ProcessName } |
+    Where-Object { $_ -and $_ -ne 'obs64' } | Sort-Object -Unique)
+}
 
 Add-Type -Namespace MyObs -Name Win -MemberDefinition @'
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -35,9 +45,10 @@ function Test-ClaudeForeground {
   return $false
 }
 
-if ($Probe) { "claudeForeground=$(Test-ClaudeForeground) idleSec=$([math]::Round([MyObs.Win]::IdleMs()/1000))"; return }
+if ($Probe) { "claudeForeground=$(Test-ClaudeForeground) idleSec=$([math]::Round([MyObs.Win]::IdleMs()/1000)) micApps=$((Get-MicApps) -join ',')"; return }
 
 $lastPing = [datetime]::MinValue
+$lastMic = ''; $lastMicReport = [datetime]::MinValue
 while ($true) {
   try {
     $active = ([MyObs.Win]::IdleMs() / 1000) -lt $ActiveInputSec
@@ -47,6 +58,14 @@ while ($true) {
         & node $rec presence | Out-Null
         $lastPing = Get-Date
       }
+    }
+  } catch { }
+  try {
+    # report on every change, and once a minute while any program holds the mic
+    $mic = (Get-MicApps) -join ','
+    if ($mic -ne $lastMic -or ($mic -and ((Get-Date) - $lastMicReport).TotalSeconds -ge 60)) {
+      & node $rec call --apps "$mic" | Out-Null
+      $lastMic = $mic; $lastMicReport = Get-Date
     }
   } catch { }
   Start-Sleep -Seconds $IntervalSec

@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from './obs-client.mjs';
-import { emptyState, decide, pruneIdle, finishedFiles, objectKey, touchSession } from './lib.mjs';
+import { emptyState, decide, pruneIdle, finishedFiles, objectKey, touchSession, callApp, inCall } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -224,10 +224,11 @@ async function reconcile(graceSec = 0) {
   try {
     const state = pruneIdle(readState(), Date.now(), mtimeOf, CFG.idle_minutes * 60000, isAlive);
     const obs = await tryConnect();
-    const recording = obs ? await isRecording(obs) : false;
+    const rs = obs ? await obs.call('GetRecordStatus') : {};
+    const recording = Boolean(rs.outputActive); const paused = Boolean(rs.outputPaused);
     obs?.disconnect();
     if (!recording && state.owned) { state.owned = false; log('recording ended outside my-obs'); }
-    const action = decide(state, recording);
+    const action = decide(state, recording, paused);
     const grace = CFG.grace_minutes * 60;
     if (action === 'stop' && graceSec === 0 && grace > 0 && !state.disabled) {
       // never stop straight away: a waiter re-checks after the grace period
@@ -236,6 +237,13 @@ async function reconcile(graceSec = 0) {
       return;
     }
     if (action === 'start') await startRecording(state);
+    if (action === 'pause' || action === 'resume') {
+      const o = await tryConnect();
+      if (o) {
+        try { await o.call(action === 'pause' ? 'PauseRecord' : 'ResumeRecord'); log(action === 'pause' ? `recording paused: in a call (${state.callApp})` : 'recording resumed: call ended'); }
+        finally { o.disconnect(); }
+      }
+    }
     if (action === 'stop') { await stopRecording(state); spawnDetached(['upload']); }
     writeState(state);
   } finally { fs.rmSync(LOCK_FILE, { force: true }); }
@@ -329,19 +337,35 @@ async function presence() {
   if (!known || !s.owned) await reconcile();
 }
 
+// ---- calls ------------------------------------------------------------------------------------
+
+// presence.ps1 reports the programs holding the microphone (OBS left out):
+// on every change, and once a minute while any program holds it.
+async function callSignal(names) {
+  const s = readState();
+  const now = Date.now();
+  const was = inCall(s, now);
+  const app = callApp(names);
+  if (app) { s.callSeen = now; s.callApp = app; } else { s.callSeen = null; s.callApp = null; }
+  writeState(s);
+  if (Boolean(app) !== was) { log(app ? `call detected (${app})` : 'call ended'); await reconcile(); }
+}
+
 // ---- CLI ------------------------------------------------------------------------------------
 
 async function status() {
   const s = readState();
   const obs = await tryConnect();
-  let recording = null; let profile = null;
+  let recording = null; let profile = null; let paused = null;
   if (obs) {
-    recording = await isRecording(obs);
+    const rs = await obs.call('GetRecordStatus');
+    recording = rs.outputActive; paused = rs.outputPaused;
     profile = (await obs.call('GetProfileList')).currentProfileName;
     obs.disconnect();
   }
   console.log(JSON.stringify({
-    obs: obs ? 'running' : 'not running or websocket off', recording, profile,
+    obs: obs ? 'running' : 'not running or websocket off', recording, paused, profile,
+    inCall: inCall(s, Date.now()) ? s.callApp : false,
     autoRecording: s.disabled ? 'off' : 'on', startedByMyObs: s.owned,
     activeSessions: Object.keys(s.sessions).length,
     presenceWatcher: process.platform === 'win32' ? (presenceRunning() ? 'running' : 'off') : 'n/a',
@@ -359,6 +383,7 @@ async function main() {
     case 'upload': return upload();
     case 'watch': return watch();
     case 'presence': return presence();
+    case 'call': return callSignal(rest[0] === '--apps' ? String(rest[1] || '').split(',') : []);
     case 'presence-install': presenceInstall(); return status();
     case 'presence-uninstall': presenceUninstall(); return status();
     case 'start':
