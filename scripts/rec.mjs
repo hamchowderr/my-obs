@@ -157,6 +157,7 @@ async function startRecording(state) {
     await obs.call('StartRecord');
     state.owned = true;
     log(`recording started (profile ${CFG.obs_profile}, was ${state.prevProfile})`);
+    spawnDetached(['watch']);
   } finally { obs.disconnect(); }
 }
 
@@ -230,6 +231,29 @@ async function upload() {
   }
 }
 
+// ---- watchdog -------------------------------------------------------------------------------
+
+// Runs while a my-obs recording is on. Every 5 min: drop dead or idle sessions,
+// stop if none are left (a crash or closed window sends no SessionEnd), and
+// upload the hourly files OBS has finished. Exits once the recording is no longer ours.
+const WATCH_PID = path.join(DATA, 'watch.pid');
+
+async function watch() {
+  try {
+    const other = Number(fs.readFileSync(WATCH_PID, 'utf8'));
+    if (other && other !== process.pid && isAlive(other)) return; // one watchdog at a time
+  } catch {}
+  fs.writeFileSync(WATCH_PID, String(process.pid));
+  try {
+    for (;;) {
+      await sleep(Number(process.env.MY_OBS_WATCH_MS) || 5 * 60000); // env override for tests
+      await reconcile();
+      if (!readState().owned) return;
+      await upload();
+    }
+  } finally { fs.rmSync(WATCH_PID, { force: true }); }
+}
+
 // ---- CLI ------------------------------------------------------------------------------------
 
 async function status() {
@@ -257,6 +281,7 @@ async function main() {
     case 'status': return status();
     case 'reconcile': return reconcile(grace);
     case 'upload': return upload();
+    case 'watch': return watch();
     case 'start':
       s.sessions.manual = { transcript: null, lastSeen: Date.now() + 365 * 864e5 };
       s.disabled = false; writeState(s);
