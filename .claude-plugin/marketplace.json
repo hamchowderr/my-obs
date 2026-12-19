@@ -10,7 +10,7 @@
       "name": "my-obs",
       "source": "./",
       "description": "OBS records your screen while you work in Claude Code, Codex, Gemini CLI or Grok Build: starts when a session starts, stops after the last one ends or goes idle, pauses during calls on Windows, and can hand finished files to an upload command.",
-      "version": "0.7.1",
+      "version": "0.7.2",
       "author": {
         "name": "Otaku Solutions"
       },
