@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyState, touchSession, removeSession, pruneIdle, decide, finishedFiles, objectKey, IDLE_MS, callApp, inCall, CALL_TTL_MS } from './lib.mjs';
+import { emptyState, touchSession, removeSession, pruneIdle, decide, finishedFiles, newestFile, objectKey, IDLE_MS, callApp, inCall, CALL_TTL_MS } from './lib.mjs';
 
 const T = 1_700_000_000_000;
 
@@ -194,4 +194,14 @@ test('chapter names: project, event and tool, never the prompt', () => {
   assert.equal(chapterName('codex', 'touch', '/home/x/code/api/'), 'api · prompt · Codex');
   assert.equal(chapterName('grok', 'touch', null), 'prompt · Grok Build');
   assert.equal(chapterName('newtool', 'start', '/x'), 'x · session start · newtool');
+});
+
+test('newestFile picks the file written last, not the first of the recording', () => {
+  const files = [
+    { path: 'a/2026-12-18 12-09-34.mp4', mtime: 1000 },
+    { path: 'a/2026-12-18 16-09-36.mp4', mtime: 5000 },
+    { path: 'a/2026-12-18 13-09-36.mp4', mtime: 2000 },
+  ];
+  assert.equal(newestFile(files).path, 'a/2026-12-18 16-09-36.mp4');
+  assert.equal(newestFile([]), null);
 });

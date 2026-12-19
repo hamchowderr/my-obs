@@ -77,6 +77,12 @@ export function finishedFiles(files, recording, now, settleMs = 120000) {
   return pool.filter((f) => now - f.mtime > settleMs);
 }
 
+// After a split, OBS's StopRecord names the recording's first file, so the file
+// just finished is the newest one in the folder.
+export function newestFile(files) {
+  return files.reduce((best, f) => (!best || f.mtime > best.mtime ? f : best), null);
+}
+
 // R2 object key: YYYY/MM/DD/<file name>, dated by the file's local write time.
 export function objectKey(name, mtime) {
   const d = new Date(mtime);

@@ -21,7 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from './obs-client.mjs';
 import crypto from 'node:crypto';
-import { emptyState, decide, pruneIdle, finishedFiles, objectKey, touchSession, callApp, inCall,
+import { emptyState, decide, pruneIdle, finishedFiles, newestFile, objectKey, touchSession, callApp, inCall,
   obsConfigDirs, defaultObsPath, pickCaptureKind, recFormat } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -328,6 +328,7 @@ async function stopRecording(state) {
     let out = null;
     if (await isRecording(obs)) out = (await obs.call('StopRecord')).outputPath;
     await sleep(1500);
+    if (out) out = newestFile(videoFiles(path.dirname(out)))?.path || out;
     if (state.prevScene) await obs.call('SetCurrentProgramScene', { sceneName: state.prevScene }).catch(() => {});
     if (state.prevProfile && state.prevProfile !== CFG.obs_profile) {
       await obs.call('SetCurrentProfile', { profileName: state.prevProfile }).catch((e) => log(`profile restore failed: ${e.message}`));
@@ -396,14 +397,19 @@ async function reconcile(graceSec = 0) {
 // upload_command runs once per finished file, with {file} (full path) and {key}
 // (YYYY/MM/DD/<name>) filled in. It must remove the local file on success
 // (e.g. `rclone moveto "{file}" "r2:bucket/{key}"`). Empty = keep files locally.
+function videoFiles(dir) {
+  try {
+    return fs.readdirSync(dir).filter((n) => /\.(mp4|mkv|mov)$/i.test(n))
+      .map((n) => { const p = path.join(dir, n); return { name: n, path: p, mtime: fs.statSync(p).mtimeMs }; });
+  } catch { return []; }
+}
+
 async function upload() {
   if (!CFG.upload_command || !fs.existsSync(CFG.recording_folder)) return;
   const obs = await tryConnect();
   const recording = obs ? await isRecording(obs) : false;
   obs?.disconnect();
-  const files = fs.readdirSync(CFG.recording_folder)
-    .filter((n) => /\.(mp4|mkv|mov)$/i.test(n))
-    .map((n) => { const p = path.join(CFG.recording_folder, n); return { name: n, path: p, mtime: fs.statSync(p).mtimeMs }; });
+  const files = videoFiles(CFG.recording_folder);
   for (const f of finishedFiles(files, recording, Date.now())) {
     const cmd = CFG.upload_command.replaceAll('{file}', f.path).replaceAll('{key}', objectKey(f.name, f.mtime));
     const r = spawnSync(cmd, { shell: true, windowsHide: true, encoding: 'utf8' });
