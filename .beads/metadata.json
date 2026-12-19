@@ -3,5 +3,6 @@
   "backend": "dolt",
   "dolt_mode": "embedded",
   "dolt_database": "my_obs",
-  "project_id": "3e974b58-f2de-4223-a655-ef6ce1468782"
+  "project_id": "3e974b58-f2de-4223-a655-ef6ce1468782",
+  "braynee_seen_bd_version": "1.4.0"
 }
