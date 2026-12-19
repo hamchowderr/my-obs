@@ -166,6 +166,8 @@ test('screen capture kind: best available for the platform', () => {
   assert.equal(pickCaptureKind(['image_source', 'monitor_capture', 'window_capture']), 'monitor_capture');
   assert.equal(pickCaptureKind(['screen_capture', 'display_capture']), 'screen_capture');
   assert.equal(pickCaptureKind(['xshm_input', 'pipewire-screen-capture-source']), 'pipewire-screen-capture-source');
+  // OBS 32.2 on Linux X11 lists its screen capture as xshm_input_v2, even with unversioned: true.
+  assert.equal(pickCaptureKind(['image_source', 'color_source', 'xshm_input_v2', 'pipewire-camera-source', 'v4l2_input']), 'xshm_input_v2');
   assert.equal(pickCaptureKind(['image_source']), null);
 });
 

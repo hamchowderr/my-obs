@@ -312,7 +312,11 @@ async function startRecording(state) {
     } catch (e) { log(`scene switch skipped: ${e.message}`); }
     await obs.call('StartRecord');
     state.owned = true;
-    log(`recording started (profile ${CFG.obs_profile}, was ${state.prevProfile})`);
+    // OBS accepts StartRecord even when the output then fails (no encoder, bad folder).
+    let active = false;
+    for (let i = 0; i < 10 && !active; i++) { await sleep(500); active = await isRecording(obs); }
+    if (!active) log('recording did not start: OBS accepted StartRecord but no output is active; see the OBS log (Help > Log Files)');
+    else log(`recording started (profile ${CFG.obs_profile}, was ${state.prevProfile})`);
     spawnDetached(['watch']);
   } finally { obs.disconnect(); }
 }

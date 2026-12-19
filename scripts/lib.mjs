@@ -141,7 +141,7 @@ export function defaultObsPath(platform) {
 }
 
 // Screen-capture source kinds by platform, best first.
-const CAPTURE_KINDS = ['monitor_capture', 'screen_capture', 'display_capture', 'pipewire-screen-capture-source', 'pipewire-desktop-capture-source', 'xshm_input'];
+const CAPTURE_KINDS = ['monitor_capture', 'screen_capture', 'display_capture', 'pipewire-screen-capture-source', 'pipewire-desktop-capture-source', 'xshm_input_v2', 'xshm_input'];
 export function pickCaptureKind(kinds) {
   return CAPTURE_KINDS.find((k) => kinds.includes(k)) || null;
 }
