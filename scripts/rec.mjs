@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from './obs-client.mjs';
+import { checkCapture } from './capture.mjs';
 import crypto from 'node:crypto';
 import { emptyState, decide, pruneIdle, finishedFiles, newestFile, objectKey, touchSession, callApp, inCall,
   obsConfigDirs, defaultObsPath, pickCaptureKind, recFormat } from './lib.mjs';
@@ -292,6 +293,16 @@ async function waitReady(obs) {
   throw new Error('OBS stayed "not ready" for 30 s');
 }
 
+// OBS records a black picture without error when the capture source has lost its screen.
+async function verifyCapture(obs) {
+  try {
+    const { currentProgramSceneName } = await obs.call('GetCurrentProgramScene');
+    const { warnings, fixed } = await checkCapture(obs, currentProgramSceneName);
+    for (const f of fixed) log(f);
+    for (const w of warnings) log(`WARNING: ${w}`);
+  } catch (e) { log(`capture check failed: ${e.message}`); }
+}
+
 async function isRecording(obs) {
   return (await obs.call('GetRecordStatus')).outputActive;
 }
@@ -316,7 +327,7 @@ async function startRecording(state) {
     let active = false;
     for (let i = 0; i < 10 && !active; i++) { await sleep(500); active = await isRecording(obs); }
     if (!active) log('recording did not start: OBS accepted StartRecord but no output is active; see the OBS log (Help > Log Files)');
-    else log(`recording started (profile ${CFG.obs_profile}, was ${state.prevProfile})`);
+    else { log(`recording started (profile ${CFG.obs_profile}, was ${state.prevProfile})`); await verifyCapture(obs); }
     spawnDetached(['watch']);
   } finally { obs.disconnect(); }
 }
@@ -419,7 +430,7 @@ async function upload() {
 
 // ---- watchdog -------------------------------------------------------------------------------
 
-// Runs while a my-obs recording is on. Every 5 min: drop dead or idle sessions,
+// Runs while a my-obs recording is on. Every 5 min: drop dead or idle sessions, check the picture,
 // stop if none are left (a crash or closed window sends no SessionEnd), and
 // upload the hourly files OBS has finished. Exits once the recording is no longer ours.
 const WATCH_PID = path.join(DATA, 'watch.pid');
@@ -435,6 +446,8 @@ async function watch() {
       await sleep(Number(process.env.MY_OBS_WATCH_MS) || 5 * 60000); // env override for tests
       await reconcile();
       if (!readState().owned) return;
+      const obs = await tryConnect();
+      if (obs) { try { await verifyCapture(obs); } finally { obs.disconnect(); } }
       await upload();
     }
   } finally { fs.rmSync(WATCH_PID, { force: true }); }

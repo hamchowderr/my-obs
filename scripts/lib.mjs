@@ -147,7 +147,7 @@ export function defaultObsPath(platform) {
 }
 
 // Screen-capture source kinds by platform, best first.
-const CAPTURE_KINDS = ['monitor_capture', 'screen_capture', 'display_capture', 'pipewire-screen-capture-source', 'pipewire-desktop-capture-source', 'xshm_input_v2', 'xshm_input'];
+export const CAPTURE_KINDS = ['monitor_capture', 'screen_capture', 'display_capture', 'pipewire-screen-capture-source', 'pipewire-desktop-capture-source', 'xshm_input_v2', 'xshm_input'];
 export function pickCaptureKind(kinds) {
   return CAPTURE_KINDS.find((k) => kinds.includes(k)) || null;
 }
@@ -186,4 +186,40 @@ export function chapterName(tool, mode, cwd) {
   const project = cwd ? String(cwd).replace(/[\\/]+$/, '').split(/[\\/]/).pop() : '';
   const event = mode === 'start' ? 'session start' : 'prompt';
   return [project, event, TOOL_NAMES[tool] || tool].filter(Boolean).join(' · ');
+}
+
+// ---- capture check ----
+// Brightest pixel in an uncompressed 24- or 32-bit BMP (what OBS returns for imageFormat 'bmp').
+export function bmpMaxLuma(buf) {
+  if (buf.length < 54 || buf.toString('latin1', 0, 2) !== 'BM') throw new Error('not a BMP');
+  const offset = buf.readUInt32LE(10), w = buf.readInt32LE(18), h = Math.abs(buf.readInt32LE(22));
+  const bpp = buf.readUInt16LE(28), compression = buf.readUInt32LE(30);
+  if ((bpp !== 24 && bpp !== 32) || (compression !== 0 && compression !== 3)) throw new Error(`unsupported BMP (${bpp} bit, compression ${compression})`);
+  const px = bpp / 8, row = Math.ceil((w * px) / 4) * 4;
+  let max = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = offset + y * row + x * px; // BGR(A)
+      const luma = 0.114 * buf[i] + 0.587 * buf[i + 1] + 0.299 * buf[i + 2];
+      if (luma > max) max = luma;
+    }
+  }
+  return max;
+}
+
+// A real screen always has some lit pixel (text, icons, taskbar); a dead capture is pure black.
+export const BLACK_LUMA = 8;
+export function isBlackFrame(bmp) {
+  return bmpMaxLuma(bmp) <= BLACK_LUMA;
+}
+
+// Settings key that names the monitor, for the capture kinds where it is known.
+export const MONITOR_PROP = { monitor_capture: 'monitor_id' };
+
+// The monitor to switch a capture source to, or null. Only when the saved one is gone and
+// exactly one is listed: with several, picking one would be a guess.
+export function staleMonitorFix(current, items) {
+  const values = items.filter((i) => i.itemEnabled !== false).map((i) => i.itemValue);
+  if (values.includes(current) || values.length !== 1) return null;
+  return values[0];
 }

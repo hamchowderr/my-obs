@@ -83,6 +83,13 @@ Ask Claude with `/my-obs:rec status`, `off`, `on`, `start`, `stop` or `upload`, 
 | `connect <tool>` / `disconnect <tool>` | Adds or removes another AI CLI |
 | `presence-install` / `presence-uninstall` | Windows: turns the presence watcher on or off |
 
+## Picture check
+
+When a recording starts, and every 5 minutes while it runs, my-obs checks that the scene shows the screen. OBS records black video without an error when its screen source has lost its monitor, for example after Windows renumbers a display.
+
+- A Windows display capture that lost its monitor is switched to the current one when there is only one monitor.
+- Otherwise the log gets a `WARNING:` line: a screen source that captures nothing, a black scene, or a scene with no screen source. Fix the source in OBS (right-click it > Properties).
+
 ## Other AI CLIs
 
 ```
